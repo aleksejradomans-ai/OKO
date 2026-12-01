@@ -1996,6 +1996,29 @@ def _sigma_status_line() -> str:
         return ""
 
 
+async def handle_consent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """B34 attempt 3 (Operator Q1 / Q7): host-only `/consent` -- Telegram command routed before the model. The bot
+    shows the exact allow line (src/consent_bot.py); the live handler (src/consent_handler.py) writes the journal entry and the seal only
+    after the key fingerprint was confirmed here. The desktop window has no route to this command (not in its
+    handler map) and the handler refuses any channel but Telegram."""
+    if not update.message or not update.message.from_user:
+        return
+    user_id = update.message.from_user.id
+    import consent as _cs
+    import consent_bot as _ch
+    import secrets_paths as _sp
+    chan = getattr(update.message, "channel", "telegram")
+    try:
+        answer = await asyncio.to_thread(
+            _ch.telegram_command, list(context.args or []), is_host=host_only.is_host(user_id, config),
+            channel=chan, secret_path=_sp.secrets_dir() / "consent_ed25519", db=_cs.default_db(),
+            pending_dir=Path(config.BASE_DIR) / "consent_pending", questions_dir=Path(config.BASE_DIR) / "consent_pending")
+    except Exception as e:  # noqa: BLE001 -- the command never takes the bot down; nothing is sealed on an error
+        logger.warning("[CONSENT] failed: %s", type(e).__name__)
+        answer = "Сбой команды согласий, ничего не подписано (подробности в журнале)."
+    await update.message.reply_text(answer)
+
+
 async def handle_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Админ-команда /status — снимок здоровья системы без чтения логов.
     Закрыта по умолчанию: без ADMIN_USER_IDS в .env команда не отвечает
@@ -3088,6 +3111,7 @@ def main():
     app.add_handler(CommandHandler("forget", handle_forget))
     app.add_handler(CommandHandler("newepoch", handle_newepoch))
     app.add_handler(CommandHandler("tv", handle_tv))
+    app.add_handler(CommandHandler("consent", handle_consent))           # B34 attempt 3: Q1 live consent, Q7 key fp
     app.add_handler(CommandHandler("garmin", handle_garmin))
     app.add_handler(CommandHandler("force_brain", handle_force_brain))   # GAME_MODE v2
     app.add_handler(CommandHandler("cam", handle_cam))                   # CAMERA_WATCHER (03.11)

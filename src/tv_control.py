@@ -349,6 +349,8 @@ def _connect_failure(e: BaseException) -> bool:
 # --------------------------------------------------------------------------
 
 def wol_packet(mac: str) -> bytes:
+    import sigma_live                      # B34 attempt 3: the packet helper is a wake too (no packet at live w/o pass)
+    sigma_live.check_wake()
     hexs = re.sub(r"[^0-9a-fA-F]", "", mac or "")
     if len(hexs) != 12:
         raise ValueError(f"MAC должен быть из 12 hex-цифр: {mac!r}")
@@ -359,7 +361,7 @@ def send_wol(mac: str, host: str | None, repeats: int = 5, gap_s: float = 1.0) -
     """Магический пакет на общий широковещательный адрес, на широковещательный адрес /24 ТВ и на сам ТВ, порты 9 и 7.
     Несколько повторов: Wi-Fi ТВ в режиме ожидания может пропустить одиночный пакет. 03.11 17:24: 3 серии за 1 с
     не разбудили ТВ (проба tv_wol_probe -- серии через 1 с -- будила): 5 серий через gap_s, всего ~4 с."""
-    pkt = wol_packet(mac)
+    pkt = wol_packet(mac)                  # B34 attempt 3: wol_packet asks sigma_live.check_wake (gate pass at live)
     targets = ["255.255.255.255"]
     if host and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
         targets += [host.rsplit(".", 1)[0] + ".255", host]
@@ -437,6 +439,8 @@ class TVClient:
         return True
 
     def _request(self, method: str, path: str, payload: Any | None):
+        import sigma_live                  # B34 A3: OKO_SIGMA_LIVE=1 -> every write needs the gate's one-shot pass
+        sigma_live.check_write(method, path, payload, getattr(self, "_last_reads", None))
         url = self.url(path)
         logger.debug("[TV] %s %s", method, url)
         return self._session.request(method, url, json=payload, auth=self._auth,
@@ -469,9 +473,13 @@ class TVClient:
 
         if want_json if want_json is not None else method == "GET":
             try:
-                return resp.json()
+                data = resp.json()
             except ValueError as e:
                 raise TVError(f"{method} {path}: ответ не JSON") from e
+            if not hasattr(self, "_last_reads"):          # B34 A3: a STEP write is checked against the last read
+                self._last_reads = {}
+            self._last_reads[str(path).lstrip("/")] = data
+            return data
         return None
 
     # --- кнопки ---

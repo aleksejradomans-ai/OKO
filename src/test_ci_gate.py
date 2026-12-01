@@ -229,7 +229,7 @@ def test_both_jobs_use_the_same_pinned_actions():
     names = sorted(_PIN_RE.match(r).group(1) for r, _ in _uses_lines(jobs["pytest-linux"]))
     assert names == ["actions/checkout", "actions/setup-python", "actions/upload-artifact"]
     majors = {_PIN_RE.match(r).group(1): t.strip()[3] for r, t in _uses_lines(jobs["pytest-linux"])}
-    assert majors == {"actions/checkout": "4", "actions/setup-python": "5", "actions/upload-artifact": "4"}
+    assert majors == {"actions/checkout": "6", "actions/setup-python": "6", "actions/upload-artifact": "6"}   # B34 A6: Node.js 24
 
 
 @pytest.mark.parametrize("bad", [
@@ -251,7 +251,7 @@ _CM_ARGS = ("--junit windows=reports/windows/pytest_src.xml", "--junit windows=r
 
 
 # B33 H1.1: эталон job control-map -- sha256 нормализованного блока (см. _cm_job_norm). Меняется только вместе с job.
-_CM_JOB_SHA256 = "27ad709a1a5265fe681df8406d90d191d2847715a6369a743cb34eb65c071adc"  # B33 attempt 4: verdict line grep in English (ASCII rule)
+_CM_JOB_SHA256 = "723af69f31d2237b8bdb36bb6a1b5c3b213f7668e49983a91a56a524c415595c"  # B34 A6: actions on Node.js 24 (checkout v6.1.0, setup-python v6.3.0, upload v6.0.0, download v7.0.0)
 _IF_RE = re.compile(r"^\s*(?:-\s+)?if:\s*(.*?)\s*$")
 
 
@@ -365,7 +365,7 @@ def test_both_pytest_jobs_run_the_base_revision_guard_and_the_mutation_smoke():
         step = j[i:j.index("- name:", i + 1)]
         assert "shell: python" in step and "if: always()" in step
         assert '"git", "show", base + ":" + rel' in step and '"merge-base", "HEAD", "refs/remotes/origin/oko-live"' in step   # B33 v2 C3
-        assert '("src/weakening_guard.py", "tools/weakening_guard.py")' in step
+        assert '("src/weakening_guard.py", "tools/weakening_guard.py", "src/map_body_guard.py", "src/consent_sig.py", "src/workflow_guard.py")' in step   # B34: GUARD_CODE
         assert '"--base", base' in step and '"--head", "HEAD"' in step and "sys.exit(subprocess.run(cmd).returncode)" in step
         assert "sys.exit(2)" in step                                                   # нет опубликованной базы -> красный
         assert "run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt" in j

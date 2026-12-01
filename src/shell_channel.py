@@ -91,6 +91,12 @@ async def dispatch(app, user_id: int, text: str, handlers: Dict[str, Callable[..
         return sink
     msg = _Message(text, user_id, sink)
     msg.via_voice = bool(audio)
+    msg.channel = "shell"
+    try:                                            # B34 attempt 3 (D4): TV confirmations of this request = channel shell
+        import tv_bot_handler
+        tv_bot_handler.CHANNEL.set("shell")
+    except Exception:  # noqa: BLE001 -- without the TV module there is no confirmation to bind
+        pass
     upd = _update(msg)
     touch = handlers.get("touch")
     if touch is not None:

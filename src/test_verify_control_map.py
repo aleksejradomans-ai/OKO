@@ -126,7 +126,7 @@ def _junit(path: Path, cases: dict) -> Path:
                  "XPASS_STRICT": '<skipped message="xfail-marked test passes unexpectedly" />'}[st]
         body.append(f'<testcase classname={quoteattr(cls)} name={quoteattr(name)} time="0.01">{inner}</testcase>')
     path.write_text('<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest">' + "".join(body) +
-                    "</testsuite></testsuites>", encoding="utf-8")
+                    "</testsuite></testsuites>", encoding="utf-8", newline="")
     return path
 
 
@@ -140,19 +140,19 @@ def repo(tmp_path):
     (tmp_path / "docs").mkdir()
     (tmp_path / "src").mkdir()
     (tmp_path / ".github").mkdir()
-    (tmp_path / "docs" / "INVARIANTS.md").write_text(INVARIANTS, encoding="utf-8")
-    (tmp_path / "docs" / "control_map_plain.csv").write_text(PLAIN, encoding="utf-8")
-    (tmp_path / "docs" / "kernel_codes.txt").write_text(KERNEL, encoding="utf-8")
-    (tmp_path / "src" / "governor.py").write_text(GOVERNOR, encoding="utf-8")
-    (tmp_path / "src" / "mod.py").write_text(MOD, encoding="utf-8")
-    (tmp_path / "src" / "test_mod.py").write_text(TESTS, encoding="utf-8")
-    (tmp_path / ".github" / "known_xfail.txt").write_text("", encoding="utf-8")
+    (tmp_path / "docs" / "INVARIANTS.md").write_text(INVARIANTS, encoding="utf-8", newline="")
+    (tmp_path / "docs" / "control_map_plain.csv").write_text(PLAIN, encoding="utf-8", newline="")
+    (tmp_path / "docs" / "kernel_codes.txt").write_text(KERNEL, encoding="utf-8", newline="")
+    (tmp_path / "src" / "governor.py").write_text(GOVERNOR, encoding="utf-8", newline="")
+    (tmp_path / "src" / "mod.py").write_text(MOD, encoding="utf-8", newline="")
+    (tmp_path / "src" / "test_mod.py").write_text(TESTS, encoding="utf-8", newline="")
+    (tmp_path / ".github" / "known_xfail.txt").write_text("", encoding="utf-8", newline="")
     _csv(tmp_path, [ROW1, ROW2])
     return tmp_path
 
 
 def _csv(root: Path, rows: list, header: str = HEADER) -> None:
-    (root / "docs" / "control_map.csv").write_text("\n".join([header] + rows) + "\n", encoding="utf-8")
+    (root / "docs" / "control_map.csv").write_text("\n".join([header] + rows) + "\n", encoding="utf-8", newline="")
 
 
 def _run(mod, root: Path, capsys, win=None, lin=None, extra=()) -> tuple[int, str]:
@@ -228,8 +228,8 @@ def test_missing_symbol_fails(repo, capsys):
 def test_implementation_outside_code_roots_fails(repo, capsys, rel):
     """Корни implementation -- явный список src/ и oko_rag/, не «любой каталог»."""
     (repo / "tools").mkdir(exist_ok=True)
-    (repo / "tools" / "mod.py").write_text(MOD, encoding="utf-8")
-    (repo / "docs" / "mod.py").write_text(MOD, encoding="utf-8")
+    (repo / "tools" / "mod.py").write_text(MOD, encoding="utf-8", newline="")
+    (repo / "docs" / "mod.py").write_text(MOD, encoding="utf-8", newline="")
     _csv(repo, [ROW1.replace("src/mod.py", rel), ROW2])
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "implementation outside the roots src/, oko_rag/" in out
@@ -237,7 +237,7 @@ def test_implementation_outside_code_roots_fails(repo, capsys, rel):
 
 def test_implementation_in_oko_rag_root_accepted(repo, capsys):
     (repo / "oko_rag").mkdir()
-    (repo / "oko_rag" / "retriever.py").write_text("def build_context():\n    return 1\n", encoding="utf-8")
+    (repo / "oko_rag" / "retriever.py").write_text("def build_context():\n    return 1\n", encoding="utf-8", newline="")
     _csv(repo, [ROW1, ROW2.replace("src/mod.py::decide", "oko_rag/retriever.py::build_context")])
     rc, out = both(V, repo, capsys)
     assert rc == 0, out
@@ -245,7 +245,7 @@ def test_implementation_in_oko_rag_root_accepted(repo, capsys):
 
 def test_symbol_in_text_but_not_defined_fails(repo, capsys):
     """Поиск по AST, не по тексту: имя в комментарии или строке символом не считается."""
-    (repo / "src" / "mod.py").write_text(MOD + "\n# def ghost(): pass\nX = 'def ghost'\n", encoding="utf-8")
+    (repo / "src" / "mod.py").write_text(MOD + "\n# def ghost(): pass\nX = 'def ghost'\n", encoding="utf-8", newline="")
     _csv(repo, [ROW1, ROW2.replace("::decide", "::ghost")])
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "missing symbol ghost" in out
@@ -307,7 +307,7 @@ def test_xpass_non_strict_by_xfail_mark_fails(repo, capsys):
 
 
 def test_known_xfail_listed_test_fails(repo, capsys):
-    (repo / ".github" / "known_xfail.txt").write_text("src/test_mod.py::test_b\n", encoding="utf-8")
+    (repo / ".github" / "known_xfail.txt").write_text("src/test_mod.py::test_b\n", encoding="utf-8", newline="")
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "in known_xfail" in out
 
@@ -376,19 +376,19 @@ def test_source_scan_disguised_as_behavior_fails(repo, capsys):
 # ---------------------------------------------------------------- 5. коды ядра
 def test_kernel_codes_mismatch_fails(repo, capsys):
     (repo / "src" / "governor.py").write_text(GOVERNOR.replace('{"AAA_ONE"}', '{"AAA_ONE", "DDD_NEW"}'),
-                                              encoding="utf-8")
+                                              encoding="utf-8", newline="")
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "only in the code ['DDD_NEW']" in out
 
 
 def test_kernel_codes_count_line_checked(repo, capsys):
-    (repo / "docs" / "kernel_codes.txt").write_text(KERNEL.replace("Всего 3", "Всего 12"), encoding="utf-8")
+    (repo / "docs" / "kernel_codes.txt").write_text(KERNEL.replace("Всего 3", "Всего 12"), encoding="utf-8", newline="")
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "document 12, registry 3" in out
 
 
 def test_kernel_registry_absent_is_gap_line_not_pass(repo, capsys):
-    (repo / "src" / "governor.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "src" / "governor.py").write_text("X = 1\n", encoding="utf-8", newline="")
     rc, out = both(V, repo, capsys)
     assert "CODES GAP code registry missing, check not done" in out and "kernel codes: GAP" in out
 
@@ -396,13 +396,13 @@ def test_kernel_registry_absent_is_gap_line_not_pass(repo, capsys):
 # ---------------------------------------------------------------- 6. зоны и строки «что сломается»
 def test_zone_missing_fails(repo, capsys):
     (repo / "docs" / "INVARIANTS.md").write_text(INVARIANTS.replace("| INV-02 | рабочая | — |\n", ""),
-                                                 encoding="utf-8")
+                                                 encoding="utf-8", newline="")
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "INV-02: zones in INVARIANTS.md 0" in out
 
 
 def test_plain_line_missing_fails(repo, capsys):
-    (repo / "docs" / "control_map_plain.csv").write_text("id,breaks\nINV-01,x\n", encoding="utf-8")
+    (repo / "docs" / "control_map_plain.csv").write_text("id,breaks\nINV-01,x\n", encoding="utf-8", newline="")
     rc, out = both(V, repo, capsys)
     assert rc == 1 and "'what breaks' not 1-to-1" in out
 
@@ -568,7 +568,7 @@ def test_liar_spoiled_map_is_red(tmp_path, capsys):
     md = (ROOT / "docs" / "CONTROL_MAP.md").read_text(encoding="utf-8")
     assert md.count("| PASS |") >= 1
     bad = tmp_path / "CONTROL_MAP.md"
-    bad.write_text(md.replace("| PASS |", "| GAP |", 1), encoding="utf-8")
+    bad.write_text(md.replace("| PASS |", "| GAP |", 1), encoding="utf-8", newline="")
     rc = V.run(["--root", str(ROOT)] + _real_junit("windows", "linux") + ["--check-md", str(bad), "--base-rev", "HEAD"])
     out = capsys.readouterr().out
     assert rc == 1 and "map: STALE" in out and "EXIT=1" in out
@@ -597,7 +597,7 @@ def test_liar_red_zone_test_failing_on_one_platform_is_red(tmp_path, capsys):
         tag = f'<testcase classname="{cls}" name="{name}" />'
         assert src.count(tag) == 1, tag
         bad = tmp_path / f"{plat}_bad.xml"
-        bad.write_text(src.replace(tag, tag[:-3] + '><failure message="liar" /></testcase>'), encoding="utf-8")
+        bad.write_text(src.replace(tag, tag[:-3] + '><failure message="liar" /></testcase>'), encoding="utf-8", newline="")
         other = "linux" if plat == "windows" else "windows"
         rc = V.run(["--root", str(ROOT), "--junit", f"{plat}={bad}"] + _real_junit(other) +
                    ["--check-md", "docs/CONTROL_MAP.md", "--base-rev", "HEAD"])
@@ -608,29 +608,44 @@ def test_liar_red_zone_test_failing_on_one_platform_is_red(tmp_path, capsys):
 # ---------------------------------------------------------------- B33 H1.3: правка workflow -- только со строкой согласия
 def _wgit(d: Path, *a: str) -> str:
     import subprocess
-    r = _hrun(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+    r = _hrun(["git", "-C", str(d), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                         "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
     return r.stdout.decode("utf-8").strip()
 
 
 def _wf_repo(repo: Path, allow: str = "", touch: bool = True) -> Path:
     (repo / ".github" / "workflows").mkdir(parents=True)
-    (repo / ".github" / "workflows" / "pytest.yml").write_text("name: pytest\n", encoding="utf-8")
-    (repo / "src" / "weakening_guard.py").write_text((ROOT / "src" / "weakening_guard.py").read_text(encoding="utf-8"),
-                                                     encoding="utf-8")
+    (repo / ".github" / "workflows" / "pytest.yml").write_text("name: pytest\n", encoding="utf-8", newline="")
+    for mod in ("weakening_guard.py", "consent_sig.py"):        # B34: the seal check needs src/consent_sig.py
+        (repo / "src" / mod).write_text((ROOT / "src" / mod).read_text(encoding="utf-8"), encoding="utf-8", newline="")
     _wgit(repo, "init", "-q")
     _wgit(repo, "add", "-A")
     _wgit(repo, "commit", "-q", "-m", "base")
     if touch:
-        (repo / ".github" / "workflows" / "pytest.yml").write_text("name: pytest\n# changed\n", encoding="utf-8")
-    (repo / ".github" / "guarded_change_allow.txt").write_text(allow, encoding="utf-8")
+        (repo / ".github" / "workflows" / "pytest.yml").write_text("name: pytest\n# changed\n", encoding="utf-8", newline="")
+    (repo / ".github" / "consent_allow.txt").write_text(allow, encoding="utf-8", newline="")
     _wgit(repo, "add", "-A")
     _wgit(repo, "commit", "-q", "-m", "head")
     return repo
 
 
+def _wf_seal(r: Path, line: str) -> None:
+    """B34: the line sealed as the live consent handler would (test key) + the public key + the one-shot ledger."""
+    import consent_sig as sg
+    import weakening_guard as wg
+    secret = bytes(range(7, 39))
+    (r / ".github" / "consent_pub.txt").write_text(sg.render_pub(sg.public_key(secret)), encoding="utf-8", newline="")
+    allow = wg.parse_allow([line])[0]
+    rows = {}
+    for k, v in allow.items():
+        ver = _wgit(r, "hash-object", sg.key_path(k))[:32]
+        rows[k] = ("B34", "2026-11-25T12:00:00Z", ver, sg.sign_line(secret, "B34", "2026-11-25T12:00:00Z", k, v, ver))
+    (r / ".github" / "consent_sig.txt").write_text(sg.render_sigs(rows), encoding="utf-8", newline="")
+    (r / ".github" / "consent_used.txt").write_text(sg.render_ledger({v[3]: "B34" for v in allow.values()}), encoding="utf-8", newline="")
+
+
 def _wf_run(repo: Path, capsys) -> tuple[int, str]:
-    rc = V.run(["--root", str(repo), "--base-rev", "HEAD~1",
+    rc = V.run(["--root", str(repo), "--base-rev", "HEAD~1", "--now", "2026-11-25T13:00:00Z",
                 "--junit", f"windows={_junit(repo / 'w.xml', dict(ALL_PASS))}",
                 "--junit", f"linux={_junit(repo / 'l.xml', dict(ALL_PASS))}"])
     return rc, capsys.readouterr().out
@@ -646,9 +661,10 @@ def test_b33_workflow_touched_without_consent_line_is_a_violation(repo, capsys):
 
 def test_b33_workflow_touched_with_consent_line_for_this_version_passes(repo, capsys):
     r = _wf_repo(repo, touch=True)
-    blob = _wgit(r, "rev-parse", "HEAD:.github/workflows/pytest.yml")[:12]
+    blob = _wgit(r, "rev-parse", "HEAD:.github/workflows/pytest.yml")[:32]
     line = f"guarded_change:.github/workflows/pytest.yml::<module>@{blob} | B33 H1 | 2026-11-24 | b33_wf | 0123456789abcdef\n"
-    (r / ".github" / "guarded_change_allow.txt").write_text(line, encoding="utf-8")
+    (r / ".github" / "consent_allow.txt").write_text(line, encoding="utf-8", newline="")
+    _wf_seal(r, line.strip())
     _wgit(r, "add", "-A")
     _wgit(r, "commit", "-q", "--amend", "-m", "head")
     rc, out = _wf_run(r, capsys)
@@ -657,13 +673,15 @@ def test_b33_workflow_touched_with_consent_line_for_this_version_passes(repo, ca
 
 @pytest.mark.parametrize("bad", [
     "guarded_change:.github/workflows/pytest.yml::<module>@000000000000 | other version | 2026-11-24 | b33_wf | 0123456789abcdef",
+    "guarded_change:.github/workflows/pytest.yml::<module>@00000000000000000000000000000000 | other version (B34) | 2026-11-24 | b33_wf | 0123456789abcdef",
     "guarded_change:.github/workflows/pytest.yml::<module>@{blob} | no sha16 | 2026-11-24 | b33_wf",
     "guarded_change:.github/workflows/pytest.yml::<module>@{blob} | bad sha16 | 2026-11-24 | b33_wf | XYZ",
+    "guarded_change:.github/workflows/pytest.yml::<module>@{blob} | unsealed (B34) | 2026-11-24 | b33_wf | 0123456789abcdef",
 ])
 def test_b33_workflow_consent_line_of_other_version_or_bad_format_is_a_violation(repo, capsys, bad):
     r = _wf_repo(repo, touch=True)
-    blob = _wgit(r, "rev-parse", "HEAD:.github/workflows/pytest.yml")[:12]
-    (r / ".github" / "guarded_change_allow.txt").write_text(bad.replace("{blob}", blob) + "\n", encoding="utf-8")
+    blob = _wgit(r, "rev-parse", "HEAD:.github/workflows/pytest.yml")[:32]
+    (r / ".github" / "consent_allow.txt").write_text(bad.replace("{blob}", blob) + "\n", encoding="utf-8", newline="")
     _wgit(r, "add", "-A")
     _wgit(r, "commit", "-q", "--amend", "-m", "head")
     rc, out = _wf_run(r, capsys)

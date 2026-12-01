@@ -8,7 +8,7 @@ import pytest
 
 import weakening_guard as wg
 # B33 attempt 4 (item 3): every child process of this test file gets a hermetic environment -- without the parent
-# variables that change Python / pytest / git (selfrun / Operator profile: PYTHONHOME, PYTHONPATH, PYTEST_ADDOPTS,
+# variables that change Python / pytest / git (dirty parent environment: PYTHONHOME, PYTHONPATH, PYTEST_ADDOPTS,
 # OKO_B33_*, OKO_NOTIFY_OFF, GIT_DIR ...), with UTF-8 stdio. tools/build_contour_guard.py: bare_child is red here.
 _DIRTY_ENV = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONSAFEPATH", "PYTHONWARNINGS",
               "PYTHONINSPECT", "PYTHONEXECUTABLE", "PYTHONNOUSERSITE", "PYTEST_ADDOPTS", "PYTEST_CURRENT_TEST",
@@ -163,8 +163,45 @@ def test_allow_list_bad_line_is_error(bad):
 
 
 def _git(d, *a):
-    _hrun(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                    "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+    _hrun(["git", "-C", str(d), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", *a], check=True, capture_output=True,
+                    env=_henv(GIT_COMMITTER_DATE="2026-11-25T12:00:00+00:00"))   # B34: fixed day (TTL of signatures)
+
+
+def _b34_sign(d: Path) -> None:
+    """B34 A2 (attempt 2): the allow lines the test wrote (legacy files or .github/consent_allow.txt) move into
+    .github/consent_allow.txt and are sealed as the live consent handler would do it (test key; the real key is only on
+    the PC): block, issued_at, the version of the key's file, the one-shot ledger line, and the guarded line of the new
+    public key -- without them a line is red in CI (the guard is run with --now near issued_at)."""
+    import hashlib as _hl
+    import consent_sig as _sg
+    secret, block, issued = bytes(range(32)), "B34", "2026-11-25T12:00:00Z"
+    gh = d / ".github"
+    gh.mkdir(exist_ok=True)
+
+    def blob(p: Path) -> str:
+        if not p.exists():
+            return "deleted"
+        b = p.read_bytes()
+        return _hl.sha1(b"blob %d\0" % len(b) + b).hexdigest()[:32]
+    pub = _sg.render_pub(_sg.public_key(secret)).encode("utf-8")
+    (gh / "consent_pub.txt").write_bytes(pub)
+    lines = []
+    for f in ("test_weakening_allow.txt", "guarded_change_allow.txt", "consent_allow.txt"):
+        if (gh / f).exists():
+            lines += [x for x in (gh / f).read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
+            if f != "consent_allow.txt":
+                (gh / f).unlink()
+    lines.append(f"guarded_change:.github/consent_pub.txt::<module>@{blob(gh / 'consent_pub.txt')} | B34 test key | "
+                 f"2026-11-25 | b34_test_key | 5a5a5a5a5a5a5a5a")
+    (gh / "consent_allow.txt").write_text("".join(x + "\n" for x in lines), encoding="utf-8", newline="")
+    allow = wg.parse_allow(lines)[0]
+    rows = {}
+    for k, v in allow.items():
+        ver = blob(d / _sg.key_path(k))
+        rows[k] = (block, issued, ver, _sg.sign_line(secret, block, issued, k, v, ver))
+    (gh / "consent_sig.txt").write_text(_sg.render_sigs(rows), encoding="utf-8", newline="")
+    (gh / "consent_used.txt").write_text(_sg.render_ledger({v[3]: block for v in allow.values()}), encoding="utf-8", newline="")
 
 
 def _repo(tmp_path, files_base, files_head, allow=None):
@@ -173,7 +210,7 @@ def _repo(tmp_path, files_base, files_head, allow=None):
     _git(d, "init", "-q")
     for name, body in files_base.items():
         (d / name).parent.mkdir(parents=True, exist_ok=True)
-        (d / name).write_text(body, encoding="utf-8")
+        (d / name).write_text(body, encoding="utf-8", newline="")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "base")
     for name in files_base:
@@ -181,17 +218,19 @@ def _repo(tmp_path, files_base, files_head, allow=None):
             (d / name).unlink()
     for name, body in files_head.items():
         (d / name).parent.mkdir(parents=True, exist_ok=True)
-        (d / name).write_text(body, encoding="utf-8")
+        (d / name).write_text(body, encoding="utf-8", newline="")
     if allow is not None:
         (d / ".github").mkdir(exist_ok=True)
-        (d / ".github" / "test_weakening_allow.txt").write_text(allow, encoding="utf-8")
+        (d / ".github" / "test_weakening_allow.txt").write_text(allow, encoding="utf-8", newline="")
+        _b34_sign(d)
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "head")
     return d
 
 
 def _cli(d, *extra):
-    r = _hrun([sys.executable, str(CLI), "--repo", str(d), *extra], capture_output=True)
+    r = _hrun([sys.executable, str(CLI), "--repo", str(d), "--now", "2026-11-25T13:00:00Z", *extra],   # B34: fixed clock
+              capture_output=True)
     return r.returncode, r.stdout.decode("utf-8")
 
 

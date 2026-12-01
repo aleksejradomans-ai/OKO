@@ -48,6 +48,8 @@ SHADOW_FIELDS: значения признаков (s_exp, s_obs, s_raw), узл
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -93,6 +95,15 @@ FAULT_EVENT = "SIGMA_EVENT_REJECTED"         # отложенное событи
 FAULT_COUNT = "SIGMA_COUNT_ERROR"            # счётчики n / m по исходу команды не обновлены -> HALT следующего решения
 FAULT_PROBE = "SIGMA_PROBE_EVENT_ERROR"      # событие readback Active Probing не учтено -> пробинг остановлен
 FAULT_CODES = (FAULT_SCALES, FAULT_PI0, FAULT_EVENT, FAULT_COUNT, FAULT_PROBE)
+FAULT_LATCH_MISSING = "SIGMA_LATCH_MISSING"   # B34 attempt 3 (D3): alarm latch file missing (state / journal exist)
+FAULT_LATCH_CORRUPT = "SIGMA_LATCH_CORRUPT"   # latch chain broken / unreadable
+FAULT_LATCH_MISMATCH = "SIGMA_LATCH_MISMATCH"  # restored A_t differs from the latched A_t
+FAULT_LATCH_TRUNCATED = "SIGMA_LATCH_TRUNCATED"  # B34b M-3: latch shorter than (or forked from) what the state recorded
+FAULT_STATE_MISSING = "SIGMA_STATE_MISSING"    # B34b M-3: the journal exists, the state file does not
+STICKY_FAULTS = ("SIGMA_LATCH_MISSING", "SIGMA_LATCH_CORRUPT", "SIGMA_LATCH_MISMATCH", "SIGMA_LATCH_TRUNCATED",
+                 "SIGMA_STATE_MISSING")         # written into the state by save(); a restart keeps the HALT
+LATCH_NAME = "sigma_latch.jsonl"
+LATCH_GENESIS = "0" * 16
 CARRY_MAX = 8                                # сбоев after(), переносимых на следующее решение (потолок)
 
 
@@ -141,10 +152,143 @@ class Verdict:
     live: bool
     feature: Optional[str] = None
     c_state: Optional[float] = None
+    ticket: Any = None            # B34 A3: one-shot TV pass (TVPass) -- only for EXECUTE in the live mode
 
     @property
     def execute(self) -> bool:
         return self.outcome == "EXECUTE"
+
+
+# ------------------------------------------------------------------ B34 A3 (addendum 1, ARCH_RULE R1/R2/R4)
+# The gate is the only issuer of a TV write pass. A pass names exactly one command (cmd_hash of action + kind + d_cmd +
+# v_set), the write kinds that command may produce (by the feature of the action), a write budget, issued_at, a short
+# TTL and a nonce; it is sealed with HMAC-SHA256 by a process-random key that lives only in the closure below (not a
+# module constant). tv_control.TVClient at OKO_SIGMA_LIVE=1 asks consume_pass() on EVERY write request: forged / unknown
+# / reused / expired / other write kind -> a reason (the client refuses, 0 bytes). The courier (tv_bot_handler) only
+# carries the sealed pass; it cannot make one.
+PASS_TTL_S = 5.0
+PASS_RETRY = 2                                   # the ONE named write may be sent at most twice (one transport retry
+                                                 # after a rediscovery); the write is absolute, a repeat is the same value
+
+
+@dataclass(frozen=True)
+class TVPass:
+    """B34 attempt 2 (review F2): the pass names the EXACT writes of one command (spec tuples, see write_specs);
+    tv_control.TVClient compares every real request with them (sigma_live.request_spec)."""
+    cmd_hash: str
+    specs: tuple
+    budget: int
+    issued_at: float
+    ttl_s: float
+    nonce: str
+    mac: str
+
+
+def cmd_hash_of(action: Optional[str], kind: Optional[str], d_cmd: Any, v_set: Any) -> str:
+    return hashlib.sha256(json.dumps([action, kind, d_cmd, v_set], sort_keys=True, default=str)
+                          .encode("utf-8")).hexdigest()
+
+
+# B34b M-1: the FULL shape of a setting write is pinned per node (key sets, types and the fixed fields string_id /
+# context / type / Controllable / Available of the item, the fixed keys of data). A node that is not pinned here gets NO
+# write spec at OKO_SIGMA_LIVE=1 (fail-closed). Empty today: the TV item shapes are NO_DATA until the Operator pins them
+# from a real read (one entry per node: {"item": {<fixed item fields>}, "data": {<fixed data fields>}}).
+SETTING_SHAPES: dict = {}
+
+
+def setting_payload(node: int, value: int) -> Optional[dict]:
+    """The ONE canonical body of `POST menuitems/settings/update` for (node, value), or None for an unpinned node."""
+    sh = SETTING_SHAPES.get(node)
+    if not isinstance(sh, dict):
+        return None
+    item = {"Nodeid": node, **dict(sh.get("item") or {}), "data": {**dict(sh.get("data") or {}), "value": value}}
+    return {"values": [{"value": item}]}
+
+
+def write_specs(feature: Optional[str], d_cmd: Any, v_set: Any, obs: Optional[Mapping] = None,
+                scales: Optional[Mapping] = None) -> tuple:
+    """The ONE write a decided command may make, from the gate's own decision inputs (feature, STEP d / SET v) and the
+    gate's OWN last observation (never a value held by the TV client).
+    B34 attempt 3 (stall rule, review 4.2 N3-N11): values must be int (bool and float refused, no truncation); a STEP
+    is resolved by the gate into an absolute SET from its own observation obs[feature] (clamped to its own scale);
+    no own observation -> no spec. Mapped: volume SET v -> ('volume', v); setting_<node> SET v -> ('setting', node, v);
+    setting_<node> STEP d -> ('setting', node, obs + d). Volume STEP (isolated feature, the gate never observes it),
+    keys, power, ambilight, unknown feature -> () = no write at OKO_SIGMA_LIVE=1 (fail-closed, B34 Q6)."""
+    if v_set is not None and not _is_int(v_set):
+        return ()
+    if d_cmd is not None and not _is_int(d_cmd):
+        return ()
+    if feature == "volume":
+        return (("volume", int(v_set)),) if v_set is not None else ()
+    if feature and feature.startswith("setting_") and feature[8:].isdigit():
+        node = int(feature[8:])
+        if node not in SETTING_SHAPES:                     # B34b M-1: unpinned node shape -> no write at live
+            return ()
+        if v_set is not None:
+            return (("settings_read", node), ("setting", node, int(v_set)))
+        if d_cmd is not None:
+            prev = (obs or {}).get(feature)
+            if not prev or not _is_num(prev[0]) or float(prev[0]) != int(prev[0]):
+                return ()
+            tgt = int(prev[0]) + int(d_cmd)
+            sc = (scales or {}).get(feature)
+            if sc:
+                tgt = max(int(sc[0]), min(int(sc[1]), tgt))
+            return (("settings_read", node), ("setting", node, tgt))
+    return ()
+
+
+def _pass_book():
+    key = os.urandom(32)
+    book: dict = {}
+    lock = threading.Lock()
+
+    def body(cmd_hash, specs, budget, issued_at, ttl_s, nonce) -> bytes:
+        return json.dumps([cmd_hash, [list(s) for s in specs], budget, round(float(issued_at), 6), float(ttl_s), nonce],
+                          sort_keys=True).encode("utf-8")
+
+    def mint(cmd_hash: str, specs: tuple, now: float, ttl_s: float = PASS_TTL_S) -> "TVPass":
+        specs = tuple(tuple(s) for s in specs)
+        budget = PASS_RETRY * len(specs)
+        nonce = os.urandom(16).hex()
+        mac = hmac.new(key, body(cmd_hash, specs, budget, now, ttl_s, nonce), hashlib.sha256).hexdigest()
+        with lock:
+            book[nonce] = [budget, now + ttl_s, mac]
+        return TVPass(cmd_hash, specs, budget, round(float(now), 6), float(ttl_s), nonce, mac)
+
+    def consume(p: Any, spec: tuple, now: Optional[float] = None) -> Optional[str]:
+        """spec = what the request REALLY writes (sigma_live.request_spec); it must equal one spec of the pass."""
+        now = time.time() if now is None else now
+        if not isinstance(p, TVPass):
+            return "no_pass"
+        want = hmac.new(key, body(p.cmd_hash, p.specs, p.budget, p.issued_at, p.ttl_s, p.nonce), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, str(p.mac)):
+            return "forged_pass"
+        with lock:
+            e = book.get(p.nonce)
+            if e is None or e[2] != p.mac:
+                return "pass_used_or_unknown"
+            if now > e[1]:
+                book.pop(p.nonce, None)
+                return "pass_expired"
+            if tuple(spec) not in p.specs:
+                return "pass_for_another_write"
+            if e[0] <= 0:
+                book.pop(p.nonce, None)
+                return "pass_used_or_unknown"
+            e[0] -= 1
+        return None
+
+    def close(p: Any) -> None:
+        if isinstance(p, TVPass):
+            with lock:
+                book.pop(p.nonce, None)
+    return mint, consume, close
+
+
+def _latch_hash(e: dict) -> str:
+    return hashlib.sha256(json.dumps({k: e[k] for k in ("n", "ts", "alarm", "prev")}, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
 
 
 def _fault_tag(e: BaseException) -> str:
@@ -184,8 +328,16 @@ class Gate:
         self.probe_ok_run = 0
         self._faults: list = []             # B27: сбои текущего вызова ("<код>:<метка|класс>")
         self.carry: list = []               # B27: сбои after() -> HALT следующего решения (один раз)
+        self.latch_path = self.state_path.with_name(LATCH_NAME)
+        self._latch_last: Optional[tuple] = None      # (n, alarm, h) of the last latch line
+        state_existed = self.state_path.exists()
+        self._state_latch: Optional[tuple] = None    # (n, h) of the latch head the last saved state saw (B34b M-3)
         self._load_params()
         self._load_state()
+        self._load_latch(state_existed)
+        if not state_existed and self.state_error is None and journal_max_seq(self.journal_paths) is not None:
+            self.state_error = FAULT_STATE_MISSING      # B34b M-3: a deleted state is never a clean start
+            self.integ = None
 
     # ------------------------------------------------------------------ загрузка
     def _load_params(self) -> None:
@@ -219,6 +371,10 @@ class Gate:
                     setattr(self, k, st[k])
             if isinstance(st.get("metric"), dict):
                 self.metric.update({k: v for k, v in st["metric"].items() if _is_int(v)})
+            if st.get("state_error") in STICKY_FAULTS:          # B34b M-3: a latch / state HALT survives the restart
+                self.state_error = st["state_error"]
+            if _is_int(st.get("latch_n")) and isinstance(st.get("latch_h"), str):
+                self._state_latch = (st["latch_n"], st["latch_h"])
             if _is_int(st.get("probe_ok_run")):
                 self.probe_ok_run = st["probe_ok_run"]
             carry = st.get("carry")
@@ -237,14 +393,85 @@ class Gate:
             self.state_error = AL.Label.INVALID_STATE.value
             self.integ = None
 
+    # ------------------------------------------------------------------ B34 attempt 3 (D3): the alarm latch
+    def _load_latch(self, state_existed: bool) -> None:
+        """D3: the alarm latch A_t lives in the gate's OWN append-only file with a hash chain (sigma_latch.jsonl next
+        to the state). Missing latch while a state or a journal exists -> HALT SIGMA_LATCH_MISSING (a deleted latch is
+        never a clean start); broken chain / bad line -> HALT SIGMA_LATCH_CORRUPT; last latched alarm differs from the
+        restored integrator -> HALT SIGMA_LATCH_MISMATCH. Only a new install (no state, no journal, no latch) starts
+        clean (genesis line alarm 0). An earlier state error keeps its own code.
+        B34b M-3: the state records the latch head it saw (latch_n, latch_h); a latch that is shorter, longer or forked
+        -> HALT SIGMA_LATCH_TRUNCATED (also the crash window between the latch and the state write: fail-closed); a missing state while the journal exists -> HALT SIGMA_STATE_MISSING.
+        Not closed here (B36, same-account writer): the chain is an unkeyed sha16 chain (_latch_hash), so a process of
+        the same account can rebuild a consistent latch + state + journal; a keyed chain needs a key the bot process
+        does not share (separate Sigma process)."""
+        try:
+            raw = self.latch_path.read_bytes()
+        except FileNotFoundError:
+            raw = None
+        except OSError:
+            self.state_error = self.state_error or FAULT_LATCH_CORRUPT
+            return
+        if raw is None:
+            if state_existed or journal_max_seq(self.journal_paths) is not None:
+                self.state_error = self.state_error or FAULT_LATCH_MISSING
+                self.integ = None if self.state_error == FAULT_LATCH_MISSING else self.integ
+                return
+            self._latch_append(False)
+            return
+        last, prev, hashes = None, LATCH_GENESIS, {}
+        try:
+            for i, b in enumerate(raw.splitlines(), start=1):
+                e = json.loads(b.decode("utf-8"))
+                h = e.pop("h")
+                if e.get("n") != i or e.get("prev") != prev or e.get("alarm") not in (0, 1) or h != _latch_hash(e):
+                    raise ValueError("chain")
+                prev, last = h, (i, bool(e["alarm"]), h)
+                hashes[i] = h
+        except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
+            self.state_error = self.state_error or FAULT_LATCH_CORRUPT
+            self.integ = None if self.state_error == FAULT_LATCH_CORRUPT else self.integ
+            return
+        if last is None:
+            self.state_error = self.state_error or FAULT_LATCH_CORRUPT
+            self.integ = None if self.state_error == FAULT_LATCH_CORRUPT else self.integ
+            return
+        self._latch_last = last
+        sl = self._state_latch                            # B34b M-3: the state saw a latch head -> it must still be there
+        if self.state_error is None and sl is not None and (hashes.get(sl[0]) != sl[1] or last[0] != sl[0]):
+            self.state_error = FAULT_LATCH_TRUNCATED
+            self.integ = None
+            return
+        if self.state_error is None and self.integ is not None and bool(self.integ.alarm) != last[1]:
+            self.state_error = FAULT_LATCH_MISMATCH
+            self.integ = None
+        elif self.state_error is None and self.integ is None and last[1]:
+            self.state_error = FAULT_LATCH_MISMATCH       # alarm latched, integrator state gone -> not a clean start
+
+    def _latch_append(self, alarm: bool) -> None:
+        n, prev = (self._latch_last[0] + 1, self._latch_last[2]) if self._latch_last else (1, LATCH_GENESIS)
+        e = {"n": n, "ts": _now_ms(), "alarm": int(bool(alarm)), "prev": prev}
+        e["h"] = _latch_hash(e)
+        self.latch_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.latch_path, "ab") as fh:
+            fh.write(json.dumps(e, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        self._latch_last = (n, bool(alarm), e["h"])
+
     def save(self) -> None:
         """Атомарная запись состояния (tmp + replace). Сбой записи не влияет на команду."""
         try:
+            if self.integ is not None and self.state_error is None and self._latch_last is not None \
+                    and bool(self.integ.alarm) != self._latch_last[1]:
+                self._latch_append(bool(self.integ.alarm))      # D3: the latch moves BEFORE the state is written
             st = {"schema": STATE_SCHEMA, "last_seq": self.last_seq, "pending": self.pending,
                   "integrator": self.integ.to_state() if self.integ is not None and self.state_error is None else None,
                   "state_error": self.state_error, "live": live_enabled(), "n": self.n, "m": self.m,
                   "obs": self.obs, "feat_of": self.feat_of, "metric": self.metric, "probe_ok_run": self.probe_ok_run,
-                  "carry": self.carry}
+                  "carry": self.carry,
+                  "latch_n": self._latch_last[0] if self._latch_last else None,
+                  "latch_h": self._latch_last[2] if self._latch_last else None}
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_name(self.state_path.name + ".tmp")
             tmp.write_text(json.dumps(st, ensure_ascii=False, separators=(",", ":"), sort_keys=True), encoding="utf-8")
@@ -518,8 +745,10 @@ class Gate:
                 budget = budget.spend(kind)
                 ref = self.obs.get(f)
                 val = None
+                rp = self._probe_pass(int(f[8:])) if f.startswith("setting_") and f[8:].isdigit() else None
                 try:
-                    val = read_feature(tv, f)
+                    with _carry_read(rp):                     # B34b M-1: the probe read carries its read pass
+                        val = read_feature(tv, f)
                 except Exception:  # noqa: BLE001
                     val = None
                 res["reads"] += 1
@@ -556,6 +785,13 @@ class Gate:
             res["feature"] = f
             self.save()
             return res
+
+
+def _carry_read(ticket):
+    """Context of the gate's own read pass (sigma_live.carry); no ticket -> nothing carried."""
+    import contextlib
+    import sigma_live
+    return sigma_live.carry(ticket) if ticket is not None else contextlib.nullcontext()
 
 
 def _probe_inputs() -> AL.DecisionInputs:
@@ -603,3 +839,36 @@ def reset() -> None:
     """Сброс кэша (тесты; эмуляция перезапуска службы)."""
     with _GATES_LOCK:
         _GATES.clear()
+
+
+# ------------------------------------------------------------------ B34 attempt 2: the issuing path (no module-level mint)
+def _install_gate_passes():
+    """Gate.before = the decision (_before_core) + the one-shot pass of exactly this command for a live EXECUTE without
+    alarm. The mint function exists only in this closure (not a module attribute). Honest limit (review M3): in-process
+    Python code can still reach a closure (``__closure__``, gc); the AST guard of src/test_b34_tv_single_object.py
+    flags such introspection, a real lock needs the gate in its own process (Q to the Operator)."""
+    mint, consume, close = _pass_book()
+    core = Gate.before                              # the decision of the class body, captured (not looked up on self)
+
+    def before(self, action, kind, d_cmd, v_set, src="rule", now=None):
+        v = core(self, action, kind, d_cmd, v_set, src, now)
+        # B34 attempt 3 (review H-A N1/N2): a pass only for an object that IS a Gate (no stand-in self, no subclass)
+        # and only from the captured class decision (patching Gate._before_core changes nothing here)
+        if type(self) is Gate and v.live and v.outcome == "EXECUTE" and not v.alarm:
+            with self.lock:
+                specs = write_specs(v.feature, d_cmd, v_set, dict(self.obs), self.scales())
+            v = replace(v, ticket=mint(cmd_hash_of(action, kind, d_cmd, v_set), specs, time.time()) if specs else None)
+        return v
+    def probe_pass(self, node):
+        """B34b M-1: settings/current is never an anonymous read; the gate's own probe reads carry a read-only pass."""
+        if type(self) is not Gate:
+            return None
+        return mint(cmd_hash_of("probe_read", "settings_read", None, int(node)), (("settings_read", int(node)),), time.time())
+    Gate._probe_pass = probe_pass
+    Gate._before_core = core                        # kept for readers; the wrapper never calls it through self
+    before.__doc__ = core.__doc__
+    Gate.before = before
+    return consume, close
+
+
+consume_pass, close_pass = _install_gate_passes()

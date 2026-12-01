@@ -1,4 +1,4 @@
-"""Build contour guard (B33 v2 attempt 4, Operator rule 25.11 10:47: the build contour is ASCII; selfrun #2 root cause).
+"""Build contour guard (B33 v2 attempt 4: the build contour is ASCII).
 
 Static checks, standard library only, nothing is written:
 
@@ -12,11 +12,11 @@ Python part (under --root):
                   subprocess.* / check_output with text=True or universal_newlines=True and no encoding=, or a
                   zero-argument .decode() on .stdout / .stderr / check_output(...) / a git helper call;
   bare_child      in HERMETIC_FILES a subprocess call without env= (or **kwargs carrying it): the child would inherit
-                  PYTHONHOME / PYTHONPATH / PYTEST_ADDOPTS / OKO_B33_* of the parent (selfrun / Operator profile).
+                  PYTHONHOME / PYTHONPATH / PYTEST_ADDOPTS / OKO_B33_* of the parent.
 PowerShell part (--ps, every file; the dot-sourced *_common.ps1 is read together with each script):
   ascii_bytes     any non-ASCII byte (a UTF-8 BOM at the start is allowed);
   top_case        a script-scope variable written in two spellings that differ only by case (PowerShell variable
-                  names are case-insensitive: `foreach ($l in ...)` overwrote the script log $L, selfrun #2);
+                  names are case-insensitive: `foreach ($l in ...)` overwrote the script log $L);
   top_loop        a loop variable at script scope named like a script variable that functions read;
   dyn_shadow      a function-local variable / parameter named like a script variable that a function it calls
                   reads (dynamic scoping: the callee sees the caller's local);
@@ -32,12 +32,15 @@ from pathlib import Path
 
 CLI_FILES = ("tools/weakening_guard.py", "tools/guard_mutation_smoke.py", "tools/impl_mutation_smoke.py",
              "tools/verify_control_map.py", "tools/consent_lines.py", "tools/push_record.py", "tools/notify.py",
-             "src/weakening_guard.py", "tools/build_contour_guard.py")
+             "src/weakening_guard.py", "tools/build_contour_guard.py",
+             "tools/consent_sign.py", "src/map_body_guard.py", "src/workflow_guard.py", "src/consent_sig.py",
+             "tools/audit_gate.py", "src/consent_handler.py")
 # block tests and tools whose children must get a hermetic environment (item 3): every subprocess call passes env=
 HERMETIC_FILES = ("src/test_net_guard.py", "src/test_verify_control_map.py", "src/test_weakening_guard_b30.py",
                   "src/test_weakening_guard_b33.py", "src/test_consent_b33.py", "src/test_consent_b30.py",
                   "src/test_push_record_b33.py", "src/test_log_no_text.py", "tools/weakening_guard.py",
-                  "tools/verify_control_map.py", "tools/impl_mutation_smoke.py")
+                  "tools/verify_control_map.py", "tools/impl_mutation_smoke.py",
+                  "src/test_b34_guard_levelup.py", "tools/consent_sign.py")
 DATA_MARK = "# non-ascii-data"
 GIT_HELPERS = {"check_output", "_git", "git", "gout", "run_git", "_wgit"}
 AUTO_VARS = {"_", "args", "true", "false", "null", "matches", "lastexitcode", "erroractionpreference", "psscriptroot",
@@ -407,11 +410,38 @@ def ps_structure(src: str, file: str) -> tuple:
                 cur.loops.append((v.text, v.line))
             i += 3
             continue
+        if t.kind == "word" and not t.in_str and t.text.lower() in ("set-variable", "new-variable", "sv", "nv"):
+            # B34 A5 (review B33 F1): Set-Variable -Name l / New-Variable -Name L -Force write a variable too
+            j = i + 1
+            while j < len(toks) and toks[j].line == t.line:
+                if toks[j].kind == "word" and toks[j].text.lower() not in ("name", "value", "force", "scope", "option",
+                                                                           "passthru") and toks[j - 1].text != "-":
+                    nm = Tok("var", toks[j].text, toks[j].line, toks[j].pos)
+                    if cur is None:
+                        top.append(("assign", nm.text, nm.line, ""))
+                    else:
+                        cur.assigns.append((nm.text, nm.line))
+                    break
+                j += 1
         if t.kind == "var" and not t.in_str:
             nx = toks[i + 1] if i + 1 < len(toks) else None
             pv = toks[i - 1] if i else None
             is_asg = nx is not None and nx.kind == "punct" and nx.text in ("=", "+=", "-=", "*=", "/=", "%=") \
                 and not (pv is not None and pv.kind == "punct" and pv.text in (".", "::"))
+            if not is_asg and nx is not None and nx.text == "," and not (pv is not None and pv.text in (".", "::", ",", "(", "@(")):
+                # B34 A5 (review B33 F1): multi-assign `$l, $x = 1, 2` -- every variable left of '=' is written
+                j, group = i, [t]
+                while j + 2 < len(toks) and toks[j + 1].text == "," and toks[j + 2].kind == "var":
+                    j += 2
+                    group.append(toks[j])
+                if j + 1 < len(toks) and toks[j + 1].kind == "punct" and toks[j + 1].text == "=":
+                    for g in group:
+                        if cur is None:
+                            top.append(("assign", g.text, g.line, g.scope))
+                        elif not g.scope:
+                            cur.assigns.append((g.text, g.line))
+                    i = j + 1
+                    continue
             if is_asg:
                 if cur is None:
                     top.append(("assign", t.text, t.line, t.scope))
@@ -468,12 +498,53 @@ def ps_check(files: list, common_names: tuple = ("_common.ps1",)) -> tuple:
         found += _ps_rules(units)
     for c in commons:
         found += _ps_rules([(c, texts[c])])
+    for name, text in texts.items():
+        if name.lower().endswith(".ps1"):
+            found += ps_native_rules(name, text)
     seen, uniq = set(), []
     for f in found:
         if f not in seen:
             seen.add(f)
             uniq.append(f)
     return uniq, bad
+
+
+NATIVE_WRAPPERS = ("run-py", "run-git", "run-gitnet", "git1", "run-tool32", "invoke-elevated")
+_NATIVE_RX = re.compile(r"^\s*(&\s*(\$\w+|\(|\"|')|git\s|python(\.exe)?\s|py\s|pwsh(\.exe)?\s|powershell(\.exe)?\s|cmd(\.exe)?\s)", re.I)
+
+
+def ps_native_rules(name: str, text: str) -> list:
+    """B34 A5: a block script sets $ErrorActionPreference = "Stop" at script scope; a direct native call outside the
+    wrapper functions checks $LASTEXITCODE within the next 3 lines (native exit codes are not exceptions)."""
+    out = []
+    lines = text.split("\n")
+    if not name.endswith("_common.ps1") and not re.search(r'^\$ErrorActionPreference\s*=\s*"Stop"', text, re.M):
+        out.append(("eap", name, 1, '$ErrorActionPreference = "Stop" missing at script scope'))
+    funcs, fn, depth = [], None, 0
+    for k, ln in enumerate(lines, 1):
+        s = ln.strip()
+        m = re.match(r"^function\s+([\w-]+)", s, re.I)
+        if m and depth == 0:
+            fn = m.group(1).lower()
+        if _NATIVE_RX.match(ln) and not s.startswith("#") and (fn not in NATIVE_WRAPPERS):
+            nxt = "\n".join(lines[k - 1:k + 3])
+            if "$LASTEXITCODE" not in nxt and "| Out-Null" not in ln:
+                out.append(("native_rc", name, k, "native call without a $LASTEXITCODE check"))
+        depth += ln.count("{") - ln.count("}")
+        if depth <= 0:
+            depth, fn = 0, None if not m else fn
+    return out
+
+
+def name_rules(root: Path) -> list:
+    """B34 A5 (P1): every file / folder name below root is ASCII without spaces."""
+    out = []
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if any(ord(c) > 127 for c in p.name) or " " in p.name:
+            out.append(("name_ascii", rel.encode("ascii", "backslashreplace").decode("ascii"), 0,
+                        "file or folder name with a non-ASCII character or a space"))
+    return out
 
 
 def _ps_rules(units: list) -> list:
@@ -555,8 +626,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="build_contour_guard")
     ap.add_argument("--root", default="")
     ap.add_argument("--ps", nargs="*", default=[])
+    ap.add_argument("--names", default="", help="B34: folder whose file and folder names must be ASCII without spaces")
     a = ap.parse_args(argv)
     found, bad, nfiles = [], [], 0
+    if a.names:
+        found += name_rules(Path(a.names))
     if a.root:
         f, b, n = scan_python(Path(a.root))
         found, bad, nfiles = found + f, bad + b, nfiles + n

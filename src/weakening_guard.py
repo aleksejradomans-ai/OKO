@@ -33,6 +33,10 @@
   (B33 v2: + tools/impl_mutation_smoke.py)
   map_pass_drop     -- в docs/CONTROL_MAP.md («Статус по JUnit обеих платформ CI: PASS N») N стало меньше (или
                        строки нет).
+B34 A1 (src/map_body_guard.py): map_test_body_changed (the body of a map test changed: AST without docstrings + the
+module helpers it reaches) and early_exit (a new early exit before the first check of a red-zone map test; allowed only
+by its own early_exit: line); after `@` -- 12 hex of the normalized body. B34 A2: the lines of the delta are signed
+(src/consent_sig.py, checked by tools/weakening_guard.py).
 Ключ находки зоны -- `<вид>:<путь>::<что>@<blob12 файла в снимке | deleted>`: разрешение действует только на эту
 версию файла (следующая правка того же файла -- новая находка).
 
@@ -50,16 +54,27 @@ import re
 from typing import Iterable, Optional
 
 KINDS = ("deleted_file", "removed_test", "fewer_asserts", "new_skip", "wider_tolerance", "changed_param")
-GUARD_KINDS = ("guarded_change", "map_test_removed", "map_new_known_gap", "map_pass_drop")
+GUARD_KINDS = ("guarded_change", "map_test_removed", "map_new_known_gap", "map_pass_drop",
+               "map_test_body_changed", "early_exit", "duplicate_test", "map_import_changed")   # B34 A1: map tests (src/map_body_guard.py)
 _CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _KEY_RE = re.compile(r"^(" + "|".join(KINDS) + r"):[^\s:|][^\s|]*::[A-Za-z_<][A-Za-z0-9_.<>]*(\[[^\s|]*\])?$")
-_GKEY_RE = re.compile(r"^(" + "|".join(GUARD_KINDS) + r"):[^\s:|@][^\s|@]*::[A-Za-z_<][A-Za-z0-9_.<>-]*@([0-9a-f]{12}|deleted)$")
+# B34 attempt 2 (review L2): >= 32 hex of the blob / body hash (12 hex = 48 bit, a second preimage is feasible)
+_GKEY_RE = re.compile(r"^(" + "|".join(GUARD_KINDS) + r"):[^\s:|@][^\s|@]*::[A-Za-z_<][A-Za-z0-9_.<>-]*@([0-9a-f]{32}|deleted)$")
 _SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
 # B33 H2.2: охраняемая зона -- явный список (conftest.py -- в любом каталоге; .github/workflows/ -- весь каталог)
 GUARDED_FILES = ("pytest.ini", "docs/control_map.csv", "config/net_direct_registry.json", "src/weakening_guard.py",
                  "tools/weakening_guard.py", "tools/verify_control_map.py", "src/test_ci_gate.py",
-                 "tools/guard_mutation_smoke.py", "tools/impl_mutation_smoke.py")
-GUARDED_PREFIXES = (".github/workflows/",)
+                 "tools/guard_mutation_smoke.py", "tools/impl_mutation_smoke.py",
+                 # B34 (A1-A4): the new guard modules, the consent chain, the zones of the map, the key and the baseline
+                 "src/map_body_guard.py", "src/workflow_guard.py", "src/consent_sig.py", "src/consent.py", "src/consent_handler.py",
+                 "tools/consent_lines.py", "tools/consent_sign.py", "tools/build_contour_guard.py", "docs/INVARIANTS.md",
+                 ".github/consent_pub.txt", ".github/workflow_baseline.txt",
+                 # B34 attempt 2 (review M2): the TV lock itself and every pass / read-path constant; pytest config files
+                 "src/sigma_gate.py", "src/sigma_live.py", "src/tv_control.py", "src/tv_bot_handler.py",
+                 "setup.cfg", "pyproject.toml", "tox.ini",
+                 # B34 attempt 3: the /consent command (Q1/Q7) and the AST tripwire with its pinned test sites
+                 "src/consent_bot.py", "src/test_b34_tv_single_object.py")
+GUARDED_PREFIXES = (".github/workflows/", "tools/")     # B34 addendum 1 (R3): the whole tools/ directory
 MAP_CSV = "docs/control_map.csv"
 MAP_MD = "docs/CONTROL_MAP.md"
 _PASS_RE = re.compile(r"^Статус по JUnit обеих платформ CI: PASS (\d+)\b", re.M)  # non-ascii-data: line of docs/CONTROL_MAP.md
@@ -78,9 +93,22 @@ def is_test_path(path: str) -> bool:
     return base.endswith(".py") and (base.startswith("test_") or base.endswith("_test.py"))
 
 
+# B34 attempt 3 (review 4.1 H-C, fix 1): the test ENVIRONMENT is the object -- every pytest / tox / setup / pyproject
+# config, every conftest.py and every dependency file, in ANY folder (a new one is a finding too: guarded_change of an
+# added file), plus interpreter start hooks (sitecustomize / usercustomize / *.pth) that run before any test.
+# B34b H-1: the config names come from the PINNED pytest itself -- pytest 9.1.1 (requirements.lock:177),
+# _pytest/config/findpaths.py:166-174 locate_config(): config_names = pytest.toml, .pytest.toml, pytest.ini, .pytest.ini,
+# pyproject.toml, tox.ini, setup.cfg (src/test_b34b.py fails if a future pin reads a name that is not in this set).
+PYTEST_CONFIG_NAMES = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+GUARDED_BASENAMES = ("conftest.py",) + PYTEST_CONFIG_NAMES + ("sitecustomize.py", "usercustomize.py")
+_DEP_RE = re.compile(r"^[A-Za-z0-9_.-]*requirements[A-Za-z0-9_.-]*\.(txt|lock|in)$|^requirements\.lock$|\.pth$")
+
+
 def is_guarded_path(path: str) -> bool:
     p = path.replace("\\", "/")
-    return p.rsplit("/", 1)[-1] == "conftest.py" or p in GUARDED_FILES or p.startswith(GUARDED_PREFIXES)
+    base = p.rsplit("/", 1)[-1]
+    return (base.lower() in GUARDED_BASENAMES or bool(_DEP_RE.search(base)) or p in GUARDED_FILES
+            or p.startswith(GUARDED_PREFIXES))
 
 
 def _always_true(n) -> bool:
@@ -345,7 +373,7 @@ def compare_guarded(base: dict, head: dict, read) -> list:
     found = []
 
     def tag(path):
-        return head[path][:12] if path in head else "deleted"
+        return head[path][:32] if path in head else "deleted"
     for path in sorted(set(base) | set(head)):
         if is_guarded_path(path) and base.get(path) != head.get(path):
             found.append(f"guarded_change:{path}::<module>@{tag(path)}")
@@ -358,6 +386,12 @@ def compare_guarded(base: dict, head: dict, read) -> list:
         for rid, (tests, gap) in sorted(new.items()):
             if gap and not old.get(rid, (set(), ""))[1]:
                 found.append(f"map_new_known_gap:{MAP_CSV}::{rid}@{tag(MAP_CSV)}")
+    import map_body_guard                                 # B34 A1: bodies of the map tests + early exits (red zone)
+    found += map_body_guard.compare_map_bodies(base, head, read)
+    # B34 attempt 3 (fix 1): a module of the repo reached by the imports of a red-zone map test is part of that test;
+    # its change is a finding unless the file already has its own guarded_change (one consent per file version)
+    found += [k for k in map_body_guard.compare_map_imports(base, head, read)
+              if not is_guarded_path(k.split(":", 1)[1].split("::", 1)[0])]
     if base.get(MAP_MD) and base.get(MAP_MD) != head.get(MAP_MD):
         was = _pass_count(read(base[MAP_MD]))
         now = _pass_count(read(head[MAP_MD])) if MAP_MD in head else None
@@ -370,16 +404,19 @@ def compare_cases(base_ids: Iterable[str], head_ids: Iterable[str]) -> list:
     """B33 v2 C4 (B32m D2): собранные pytest node ID (`путь::[Класс::]функция[параметры]`) базы против снимка.
     Исчезнувший случай -- removed_test:<путь>::<функция[параметры]> (класс через точку), если такого же
     «функция[параметры]» нет ни в одном файле снимка (перенос между файлами -- не находка)."""
+    def short(t: str) -> str:            # B34: drop the class only -- a dot inside [params] (a path) is not a class
+        name, sep, par = t.partition("[")
+        return name.rsplit(".", 1)[-1] + sep + par
     head = set(head_ids)
     tails = {i.split("::", 1)[1].replace("::", ".") for i in head if "::" in i}
-    tails |= {t.rsplit(".", 1)[-1] for t in tails}
+    tails |= {short(t) for t in tails}
     found = []
     for i in sorted(set(base_ids) - head):
         if "::" not in i:
             continue
         path, rest = i.split("::", 1)
         q = rest.replace("::", ".")
-        if q in tails or q.rsplit(".", 1)[-1] in tails:
+        if q in tails or short(q) in tails:
             continue
         found.append(f"removed_test:{path}::{q}")
     return sorted(set(found))
@@ -399,7 +436,7 @@ def parse_allow(lines: Iterable[str]) -> tuple:
             continue
         key, why, day, code, e16 = parts
         if not (_KEY_RE.match(key) or _GKEY_RE.match(key)):
-            errs.append(f"line {i}: key of the form <kind>:<path>::<function> (zone: <kind>:<path>::<what>@<blob12|deleted>)")
+            errs.append(f"line {i}: key of the form <kind>:<path>::<function> (zone: <kind>:<path>::<what>@<32 hex|deleted>)")
             continue
         if not why:
             errs.append(f"line {i}: empty reason")

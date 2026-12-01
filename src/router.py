@@ -1016,6 +1016,7 @@ BOT_COMMANDS = frozenset({
     "status", "memory", "discuss", "enddiscuss", "forget", "newepoch", "tv", "garmin", "force_brain", "cam",
     "amb",                                   # AMB_MUSIC (04.11): пульт подсветки под музыку
     "talk", "lock",                          # B18 (18.11): тумблер БОЕВОЙ / ТОЛК
+    "consent",                               # B34 attempt 3 (Q1): host-only live consent, sealed by the handler
 })
 # /tv с аргументом-путем: «/tv ambilight/mode», «/tv audio/volume».
 _FAKE_TV_PATH_RE = re.compile(r"/tv\s+[a-z_]+/")

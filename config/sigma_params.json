@@ -56,7 +56,7 @@
   },
   "T_theta": {
    "source": {
-    "no_data": "synthetic_default: оценка по журналу не публикуется (n = 0)"
+    "no_data": "не задано в схеме (NO_DATA)"
    },
    "status": "NO_DATA",
    "value": null
@@ -105,7 +105,7 @@
   },
   "Z_theta": {
    "source": {
-    "no_data": "synthetic_default: оценка по журналу не публикуется (n = 0)"
+    "no_data": "не задано в схеме (NO_DATA)"
    },
    "status": "NO_DATA",
    "value": null
@@ -167,7 +167,7 @@
   },
   "pi_0": {
    "source": {
-    "no_data": "synthetic_default: оценка по журналу не публикуется (n = 0)"
+    "no_data": "не задано в схеме (NO_DATA)"
    },
    "status": "NO_DATA",
    "value": null

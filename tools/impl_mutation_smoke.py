@@ -11,7 +11,7 @@
 sigma_gate.live_enabled всегда False (INV-10, INV-05); хозяин без проверки ADMIN_USER_IDS (INV-07);
 sigma_live.live всегда False (B33 v2 C1: пути мимо шлюза). Печатает `IMPL_SMOKE <имя> caught=yes|no ...` и
 `IMPL_SMOKE_SUMMARY mutants=<n> caught=<n> control=green|red`. Код возврата 0 -- все пойманы и контроль зелёный.
-B33 v2 попытка 3 (selfrun ПК 25.11 09:09: `control rc=1` без строки итога): контроль красный -> `IMPL_SMOKE control
+B33 v2 попытка 3 (случай: `control rc=1` без строки итога): контроль красный -> `IMPL_SMOKE control
 failed ...` + первые строки падения (FAILED / ERROR / stderr), мутанты НЕ гоняются (`not_run=control_failed`), а не
 «caught=no». pytest-ребёнок изолирован: своё --basetemp в папке smoke, PYTHONIOENCODING=utf-8 / PYTHONUTF8=1, без
 PYTHONPATH / PYTEST_ADDOPTS / PYTEST_CURRENT_TEST родителя; вывод CLI -- всегда UTF-8. Удаление папок -- rmtree_force

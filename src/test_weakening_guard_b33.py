@@ -13,7 +13,7 @@ import pytest
 
 import weakening_guard as wg
 # B33 attempt 4 (item 3): every child process of this test file gets a hermetic environment -- without the parent
-# variables that change Python / pytest / git (selfrun / Operator profile: PYTHONHOME, PYTHONPATH, PYTEST_ADDOPTS,
+# variables that change Python / pytest / git (dirty parent environment: PYTHONHOME, PYTHONPATH, PYTEST_ADDOPTS,
 # OKO_B33_*, OKO_NOTIFY_OFF, GIT_DIR ...), with UTF-8 stdio. tools/build_contour_guard.py: bare_child is red here.
 _DIRTY_ENV = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONSAFEPATH", "PYTHONWARNINGS",
               "PYTHONINSPECT", "PYTHONEXECUTABLE", "PYTHONNOUSERSITE", "PYTEST_ADDOPTS", "PYTEST_CURRENT_TEST",
@@ -71,7 +71,10 @@ def test_b33_assert_false_still_a_check():
 GUARDED = ["conftest.py", "src/conftest.py", "a/b/conftest.py", "pytest.ini", "docs/control_map.csv",
            "config/net_direct_registry.json", ".github/workflows/pytest.yml", ".github/workflows/new.yml",
            "src/weakening_guard.py", "tools/weakening_guard.py", "tools/verify_control_map.py", "src/test_ci_gate.py",
-           "tools/guard_mutation_smoke.py"]
+           "tools/guard_mutation_smoke.py",
+           # B34 addendum 1 (R3): the whole tools/ directory is guarded; + the B34 guard modules
+           "tools/notify.py", "tools/archive/x.py", "tools/new_tool.py", "src/map_body_guard.py", "src/consent_sig.py",
+           "src/workflow_guard.py", "src/consent_handler.py", ".github/consent_pub.txt", ".github/workflow_baseline.txt"]
 
 
 @pytest.mark.parametrize("path", GUARDED)
@@ -79,15 +82,15 @@ def test_b33_guarded_paths_changed_added_deleted_are_findings(path):
     assert wg.is_guarded_path(path)
     b, h = "1" * 40, "2" * 40
     read = {b: "a", h: "b"}.__getitem__
-    assert wg.compare_guarded({path: b}, {path: h}, read) == [f"guarded_change:{path}::<module>@{'2' * 12}"]
-    assert wg.compare_guarded({}, {path: h}, read) == [f"guarded_change:{path}::<module>@{'2' * 12}"]
+    assert wg.compare_guarded({path: b}, {path: h}, read) == [f"guarded_change:{path}::<module>@{'2' * 32}"]
+    assert wg.compare_guarded({}, {path: h}, read) == [f"guarded_change:{path}::<module>@{'2' * 32}"]
     if path not in ("docs/control_map.csv",):
         assert wg.compare_guarded({path: b}, {}, read) == [f"guarded_change:{path}::<module>@deleted"]
     assert wg.compare_guarded({path: b}, {path: b}, read) == []
 
 
 @pytest.mark.parametrize("path", ["src/bot.py", "docs/RUNBOOK.md", ".github/known_skips.txt",
-                                  ".github/guarded_change_allow.txt", "tools/notify.py", "src/test_notify.py"])
+                                  ".github/guarded_change_allow.txt", "src/test_notify.py"])   # B34: tools/ is guarded
 def test_b33_paths_outside_the_zone_are_not_guarded(path):
     assert not wg.is_guarded_path(path)
     assert wg.compare_guarded({path: "1" * 40}, {path: "2" * 40}, lambda b: "") == []
@@ -107,7 +110,7 @@ def test_b33_map_test_removed_and_new_known_gap():
     new = CSV.replace("src/test_b.py::u1;src/test_b.py::u2;src/test_b.py::u3", "src/test_b.py::u1")
     new = new.replace("src/test_a.py::t2,behavior,s,", "src/test_a.py::t2,behavior,s,произвольный пробел")
     got = _csv_find(new)
-    tag = "b" * 12
+    tag = "b" * 32
     assert got == sorted([f"guarded_change:docs/control_map.csv::<module>@{tag}",
                           f"map_new_known_gap:docs/control_map.csv::INV-05@{tag}",
                           f"map_test_removed:docs/control_map.csv::INV-19@{tag}"])
@@ -132,14 +135,14 @@ def test_b33_map_pass_drop(was, now, drop):
     b, h = "c" * 40, "d" * 40
     txt = {b: MD.format(n=was), h: MD.format(n=now) if now is not None else "# Карта без строки статуса\n"}
     got = wg.compare_guarded({"docs/CONTROL_MAP.md": b}, {"docs/CONTROL_MAP.md": h}, txt.__getitem__)
-    assert got == ([f"map_pass_drop:docs/CONTROL_MAP.md::<module>@{'d' * 12}"] if drop else [])
+    assert got == ([f"map_pass_drop:docs/CONTROL_MAP.md::<module>@{'d' * 32}"] if drop else [])
 
 
 # ------------------------------------------------------------------ H2.4 строка согласия
 def test_b33_allow_line_needs_entry_sha16_and_unique_values():
     ok = [f"fewer_asserts:src/test_x.py::test_a | r | 2026-11-24 | b33_x | {E1}",
-          f"guarded_change:pytest.ini::<module>@{'a' * 12} | r | 2026-11-24 | b33_ini | {E2}",
-          f"map_test_removed:docs/control_map.csv::INV-19@{'b' * 12} | r | 2026-11-24 | b33_map | {'1' * 16}"]
+          f"guarded_change:pytest.ini::<module>@{'a' * 32} | r | 2026-11-24 | b33_ini | {E2}",
+          f"map_test_removed:docs/control_map.csv::INV-19@{'b' * 32} | r | 2026-11-24 | b33_map | {'1' * 16}"]
     allow, errs = wg.parse_allow(ok)
     assert errs == [] and len(allow) == 3 and allow[ok[0].split(" | ")[0]][3] == E1
 
@@ -162,8 +165,45 @@ def test_b33_liar_bad_allow_lines_are_errors(lines):
 
 # ------------------------------------------------------------------ CLI на git (как шаг CI)
 def _git(d, *a):
-    return _hrun(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                           "-c", "commit.gpgsign=false", *a], check=True, capture_output=True).stdout.decode("utf-8").strip()
+    return _hrun(["git", "-C", str(d), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", *a], check=True, capture_output=True,
+                    env=_henv(GIT_COMMITTER_DATE="2026-11-25T12:00:00+00:00")).stdout.decode("utf-8").strip()  # B34: fixed day (TTL)
+
+
+def _b34_sign(d: Path) -> None:
+    """B34 A2 (attempt 2): the allow lines the test wrote (legacy files or .github/consent_allow.txt) move into
+    .github/consent_allow.txt and are sealed as the live consent handler would do it (test key; the real key is only on
+    the PC): block, issued_at, the version of the key's file, the one-shot ledger line, and the guarded line of the new
+    public key -- without them a line is red in CI (the guard is run with --now near issued_at)."""
+    import hashlib as _hl
+    import consent_sig as _sg
+    secret, block, issued = bytes(range(32)), "B34", "2026-11-25T12:00:00Z"
+    gh = d / ".github"
+    gh.mkdir(exist_ok=True)
+
+    def blob(p: Path) -> str:
+        if not p.exists():
+            return "deleted"
+        b = p.read_bytes()
+        return _hl.sha1(b"blob %d\0" % len(b) + b).hexdigest()[:32]
+    pub = _sg.render_pub(_sg.public_key(secret)).encode("utf-8")
+    (gh / "consent_pub.txt").write_bytes(pub)
+    lines = []
+    for f in ("test_weakening_allow.txt", "guarded_change_allow.txt", "consent_allow.txt"):
+        if (gh / f).exists():
+            lines += [x for x in (gh / f).read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
+            if f != "consent_allow.txt":
+                (gh / f).unlink()
+    lines.append(f"guarded_change:.github/consent_pub.txt::<module>@{blob(gh / 'consent_pub.txt')} | B34 test key | "
+                 f"2026-11-25 | b34_test_key | 5a5a5a5a5a5a5a5a")
+    (gh / "consent_allow.txt").write_text("".join(x + "\n" for x in lines), encoding="utf-8", newline="")
+    allow = wg.parse_allow(lines)[0]
+    rows = {}
+    for k, v in allow.items():
+        ver = blob(d / _sg.key_path(k))
+        rows[k] = (block, issued, ver, _sg.sign_line(secret, block, issued, k, v, ver))
+    (gh / "consent_sig.txt").write_text(_sg.render_sigs(rows), encoding="utf-8", newline="")
+    (gh / "consent_used.txt").write_text(_sg.render_ledger({v[3]: block for v in allow.values()}), encoding="utf-8", newline="")
 
 
 def _repo(tmp_path, base: dict, head: dict) -> Path:
@@ -172,31 +212,33 @@ def _repo(tmp_path, base: dict, head: dict) -> Path:
     _git(d, "init", "-q")
     for n, b in base.items():
         (d / n).parent.mkdir(parents=True, exist_ok=True)
-        (d / n).write_text(b, encoding="utf-8")
+        (d / n).write_text(b, encoding="utf-8", newline="")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "base")
     for n, b in head.items():
         (d / n).parent.mkdir(parents=True, exist_ok=True)
-        (d / n).write_text(b, encoding="utf-8")
+        (d / n).write_text(b, encoding="utf-8", newline="")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "head")
     return d
 
 
 def _cli(d, cli=CLI, *extra):
-    r = _hrun([sys.executable, "-I", str(cli), "--repo", str(d), *extra], capture_output=True)
+    r = _hrun([sys.executable, "-I", str(cli), "--repo", str(d), "--now", "2026-11-25T13:00:00Z", *extra],   # B34: fixed clock
+              capture_output=True)
     return r.returncode, r.stdout.decode("utf-8")
 
 
 def test_b33_cli_guarded_change_red_without_line_green_with_line(tmp_path):
     d = _repo(tmp_path, {"pytest.ini": "[pytest]\n", P: BASE}, {"pytest.ini": "[pytest]\naddopts = -x\n"})
     rc, out = _cli(d)
-    blob = _git(d, "rev-parse", "HEAD:pytest.ini")[:12]
+    blob = _git(d, "rev-parse", "HEAD:pytest.ini")[:32]   # B34: 32 hex
     key = f"guarded_change:pytest.ini::<module>@{blob}"
     assert rc == 1 and f"WEAKENING red {key}" in out and "guarded=1" in out
     (d / ".github").mkdir()
     (d / ".github" / "guarded_change_allow.txt").write_text(f"{key} | B33 test | 2026-11-24 | b33_ini | {E1}\n",
-                                                            encoding="utf-8")
+                                                            encoding="utf-8", newline="")
+    _b34_sign(d)
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "allow")
     rc, out = _cli(d, CLI, "--base", "HEAD~2", "--head", "HEAD")
@@ -206,15 +248,15 @@ def test_b33_cli_guarded_change_red_without_line_green_with_line(tmp_path):
 def test_b33_cli_line_for_an_older_version_does_not_allow_a_new_change(tmp_path):
     d = _repo(tmp_path, {"pytest.ini": "[pytest]\n"}, {"pytest.ini": "[pytest]\naddopts = -x\n",
                                                        ".github/guarded_change_allow.txt":
-                                                           f"guarded_change:pytest.ini::<module>@{'0' * 12} | old | 2026-11-24 | b33_ini | {E1}\n"})
+                                                           f"guarded_change:pytest.ini::<module>@{'0' * 32} | old | 2026-11-24 | b33_ini | {E1}\n"})
     rc, out = _cli(d)
     assert rc == 1 and "WEAKENING red guarded_change:pytest.ini::<module>@" in out
 
 
 def test_b33_cli_duplicate_entry_sha16_across_the_two_files_is_an_error(tmp_path):
     d = _repo(tmp_path, {"pytest.ini": "[pytest]\n"}, {
-        ".github/test_weakening_allow.txt": f"fewer_asserts:src/test_x.py::test_a | r | 2026-11-24 | b33_x | {E1}\n",
-        ".github/guarded_change_allow.txt": f"guarded_change:pytest.ini::<module>@{'0' * 12} | r | 2026-11-24 | b33_y | {E1}\n"})
+        ".github/consent_allow.txt": f"fewer_asserts:src/test_x.py::test_a | r | 2026-11-24 | b33_x | {E1}\n"   # B34: one allow file
+                                     f"guarded_change:pytest.ini::<module>@{'0' * 32} | r | 2026-11-24 | b33_y | {E1}\n"})
     rc, out = _cli(d)
     assert rc == 2 and "WEAKENING_ALLOW_ERROR" in out and "entry_sha16" in out
 
@@ -229,13 +271,18 @@ def test_b33_cli_constant_assert_in_red_zone_test_is_red(tmp_path):
 
 
 def test_b33_guard_runs_from_a_copy_of_two_files_like_the_ci_base_step(tmp_path):
-    """Шаг CI H2.5 кладёт ровно src/weakening_guard.py и tools/weakening_guard.py базовой ревизии во временную папку и
-    запускает оттуда: копия обязана работать без остального дерева."""
+    """Шаг CI H2.5 кладёт код сторожа базовой ревизии во временную папку и запускает оттуда: копия обязана работать
+    без остального дерева. B34: the guard code is the list GUARD_CODE of the workflow step (two files up to B33, plus the
+    B34 modules map_body_guard / consent_sig / workflow_guard), the copy needs nothing else."""
+    import importlib.util as _iu
+    spec = _iu.spec_from_file_location("wg_tool_b34", CLI)
+    tool = _iu.module_from_spec(spec)
+    spec.loader.exec_module(tool)
     g = tmp_path / "guard_base"
     (g / "src").mkdir(parents=True)
     (g / "tools").mkdir()
-    shutil.copyfile(ROOT / "src" / "weakening_guard.py", g / "src" / "weakening_guard.py")
-    shutil.copyfile(CLI, g / "tools" / "weakening_guard.py")
+    for rel in tool.GUARD_CODE:
+        shutil.copyfile(ROOT / rel, g / rel)
     d = _repo(tmp_path, {"pytest.ini": "[pytest]\n", P: BASE}, {P: BASE.replace("    assert x > 0\n", "    assert True\n")})
     rc, out = _cli(d, g / "tools" / "weakening_guard.py")
     assert rc == 1 and f"WEAKENING red fewer_asserts:{P}::test_a" in out and "WEAKENING_SUMMARY" in out
@@ -253,7 +300,8 @@ def test_b33_mutation_smoke_catches_every_mutant_on_this_tree():
     sm = _load_smoke()
     rc, lines = sm.run(ROOT)
     assert rc == 0, lines
-    assert lines[-1] == f"SMOKE_SUMMARY mutants={len(sm.MUTANTS)} caught={len(sm.MUTANTS)} control_findings=0"
+    total = len(sm.MUTANTS) + len(sm.WF_MUTANTS) + 3 * sm.N_GEN     # B34: + audit B33a and the class generators
+    assert lines[-1] == f"SMOKE_SUMMARY mutants={total} caught={total} control_findings=0"
     names = {x.split()[1] for x in lines[:-1]}
     assert {"audit_assert_true_x3", "audit_inv19_one_of_five", "audit_inv05_known_gap"} <= names
     assert len(sm.MUTANTS) >= 13
@@ -288,7 +336,7 @@ def _published_then_two_commits(tmp_path):
     """Сценарий B32m D1: опубликовано P; коммит A удаляет тест; коммит B -- строка README."""
     d = _repo(tmp_path, {P: RED_T, "README.md": "x\n"}, {P: RED_T.split("\n\n\ndef test_live1_gated")[0] + "\n"})
     _git(d, "update-ref", "refs/remotes/origin/oko-live", "HEAD~1")              # опубликован P = base
-    (d / "README.md").write_text("x\ny\n", encoding="utf-8")
+    (d / "README.md").write_text("x\ny\n", encoding="utf-8", newline="")
     _git(d, "add", "-A")
     _git(d, "commit", "-q", "-m", "B readme")
     return d
@@ -372,22 +420,22 @@ def test_b33v2_impl_smoke_copy_takes_git_files_only(tmp_path):
     r = tmp_path / "r"
     (r / "src").mkdir(parents=True)
     (r / "data").mkdir()
-    (r / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
-    (r / ".gitignore").write_text("big/\n", encoding="utf-8")
+    (r / "src" / "a.py").write_text("A = 1\n", encoding="utf-8", newline="")
+    (r / ".gitignore").write_text("big/\n", encoding="utf-8", newline="")
     _hrun(["git", "init", "-q", str(r)], check=True)
-    _hrun(["git", "-C", str(r), "add", "src/a.py", ".gitignore"], check=True)
-    (r / "src" / "new.py").write_text("N = 1\n", encoding="utf-8")
+    _hrun(["git", "-C", str(r), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "add", "src/a.py", ".gitignore"], check=True)
+    (r / "src" / "new.py").write_text("N = 1\n", encoding="utf-8", newline="")
     (r / "big").mkdir()
     (r / "big" / "model.bin").write_bytes(b"x")
     (r / "data" / "x.db").write_bytes(b"x")
-    (r / "data" / "t.txt").write_text("t", encoding="utf-8")
-    _hrun(["git", "-C", str(r), "add", "-f", "data/t.txt"], check=True)
+    (r / "data" / "t.txt").write_text("t", encoding="utf-8", newline="")
+    _hrun(["git", "-C", str(r), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "add", "-f", "data/t.txt"], check=True)
     d = tmp_path / "d"
     assert m.copy_tree(r, d) == "git_files"
     got = sorted(str(p.relative_to(d)).replace("\\", "/") for p in d.rglob("*") if p.is_file())
     assert got == [".gitignore", "src/a.py", "src/new.py"]
     e = tmp_path / "e"
-    m.rmtree_force(r / ".git")                                # Windows: объекты git только для чтения (selfrun 25.11)
+    m.rmtree_force(r / ".git")                                # Windows: объекты git только для чтения
     assert m.copy_tree(r, e) == "copytree"
     assert (e / "big" / "model.bin").exists() and not (e / "data").exists()
 
@@ -462,7 +510,7 @@ def test_b33v2_g8_docs_name_the_published_base():
 
 
 
-# ------------------------------------------------------------------ B33 v2 попытка 3 (selfrun ПК 25.11 09:09, 4 падения Windows)
+# ------------------------------------------------------------------ B33 v2 попытка 3 (4 случая Windows)
 def _impl(name="impl_smoke_b33_v3"):
     spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / "impl_mutation_smoke.py")
     m = importlib.util.module_from_spec(spec)
@@ -488,15 +536,15 @@ def test_b33v3_liar_rmtree_force_removes_read_only_git_objects(tmp_path, monkeyp
     m = _impl()
     r = tmp_path / "r"
     r.mkdir()
-    (r / "a.txt").write_text("a", encoding="utf-8")
+    (r / "a.txt").write_text("a", encoding="utf-8", newline="")
     _hrun(["git", "init", "-q", str(r)], check=True)
-    _hrun(["git", "-C", str(r), "add", "a.txt"], check=True)
+    _hrun(["git", "-C", str(r), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "add", "a.txt"], check=True)
     objs = [p for p in (r / ".git" / "objects").rglob("*") if p.is_file()]
     assert objs
     for o in objs:
         os.chmod(o, 0o444)                                    # как git на Windows
     _windows_unlink(monkeypatch)
-    with pytest.raises(PermissionError):                      # обычный rmtree падает (падение 3 selfrun)
+    with pytest.raises(PermissionError):                      # обычный rmtree падает (случай Windows 3)
         shutil.rmtree(r / ".git")
     m.rmtree_force(r / ".git")
     assert not (r / ".git").exists()
@@ -546,13 +594,13 @@ def _cli_cp1251(cli, *args):
 
 
 def test_b33v3_liar_weakening_guard_output_is_utf8_under_cp1251(tmp_path):
-    """Падение 1 selfrun: вывод сторожа под cp1251 не читался как UTF-8 (байт 0xf3). Сценарий того же теста."""
+    """Случай Windows 1: вывод сторожа под cp1251 не читался как UTF-8 (байт 0xf3). Сценарий того же теста."""
     d = _repo(tmp_path, {"pytest.ini": "[pytest]\n"}, {
-        ".github/test_weakening_allow.txt": f"fewer_asserts:src/test_x.py::test_a | r | 2026-11-24 | b33_x | {E1}\n",
-        ".github/guarded_change_allow.txt": f"guarded_change:pytest.ini::<module>@{'0' * 12} | r | 2026-11-24 | b33_y | {E1}\n"})
+        ".github/consent_allow.txt": f"fewer_asserts:src/test_x.py::test_a | r | 2026-11-24 | b33_x | {E1}\n"   # B34: one allow file
+                                     f"guarded_change:pytest.ini::<module>@{'0' * 32} | r | 2026-11-24 | b33_y | {E1}\n"})
     rc, raw = _cli_cp1251(CLI, "--repo", str(d))
     out = raw.decode("utf-8")                                 # не бросает: вывод UTF-8
-    assert rc == 2 and "already in" in out and "WEAKENING_ALLOW_ERROR" in out
+    assert rc == 2 and "duplicate entry_sha16" in out and "WEAKENING_ALLOW_ERROR" in out
 
 
 @pytest.mark.parametrize("cli, args, want", [
@@ -562,7 +610,10 @@ def test_b33v3_liar_weakening_guard_output_is_utf8_under_cp1251(tmp_path):
 ])
 def test_b33v3_block_clis_output_is_utf8_under_cp1251(cli, args, want, monkeypatch):
     monkeypatch.chdir(ROOT)
-    rc, raw = _cli_cp1251(ROOT / cli, *args)
+    # B34 attempt 2 (review L4): the verifier compared the live checkout with HEAD~1 -- red on a commit whose workflow
+    # change is sealed in another commit; the delta base HEAD makes the encoding check independent of the git state
+    extra = ["--base-rev", "HEAD"] if cli.endswith("verify_control_map.py") else []
+    rc, raw = _cli_cp1251(ROOT / cli, *args, *extra)
     assert want in raw.decode("utf-8") and rc == 0
 
 
@@ -578,7 +629,7 @@ def test_b33v3_all_block_clis_force_utf8_output():
         assert not bare or 'reconfigure(encoding="utf-8"' in src, (rel, bare)
 
 
-# ------------------------------------------------------------------ B33 v2 attempt 4 (selfrun #2 25.11 10:37; ASCII rule)
+# ------------------------------------------------------------------ B33 v2 attempt 4 (ASCII rule)
 CONTOUR = ROOT / "tools" / "build_contour_guard.py"
 
 
@@ -616,12 +667,12 @@ def test_b33a4_liar_guard_and_consent_lines_escape_non_ascii_data(tmp_path):
     """Item 1: data with Cyrillic (allow reason, path) reaches the output only as ASCII escapes; JSON of consent_lines
     is ensure_ascii. Attempt 3: raw UTF-8 Cyrillic in the output."""
     d = _repo(tmp_path, {"pytest.ini": "[pytest]\n"}, {
-        ".github/test_weakening_allow.txt": f"fewer_asserts:src/test_x.py::test_a | причина | 2026-11-24 | b33_x | {E1}\n",
-        ".github/guarded_change_allow.txt": f"guarded_change:pytest.ini::<module>@{'0' * 12} | r | 2026-11-24 | b33_y | {E1}\n"})
+        ".github/consent_allow.txt": f"fewer_asserts:src/test_x.py::test_a | причина | 2026-11-24 | b33_x | {E1}\n"   # B34: one allow file
+                                     f"guarded_change:pytest.ini::<module>@{'0' * 32} | r | 2026-11-24 | b33_y | {E1}\n"})
     rc, raw = _cli_cp1251(CLI, "--repo", str(d))
     assert rc == 2 and b"WEAKENING_ALLOW_ERROR" in raw and all(b < 128 for b in raw), _nonascii_at(raw)
     bad = tmp_path / "ошибка_allow.txt"
-    bad.write_text("not a consent line\n", encoding="utf-8")
+    bad.write_text("not a consent line\n", encoding="utf-8", newline="")
     rc2, raw2 = _cli_cp1251(ROOT / "tools" / "consent_lines.py", "--db", str(tmp_path / "none.db"), "--new", str(bad))
     assert rc2 == 2 and all(b < 128 for b in raw2), _nonascii_at(raw2)
 
@@ -671,37 +722,38 @@ _PS_COMMON = ('$L = New-Object System.Collections.Generic.List[string]\r\n'
               '$Root = "X:\\repo"\r\n'
               'function Log-Line($s) { $L.Add([string]$s); Write-Host $s }\r\n'
               'function Need-Root { return (Join-Path $Root "x") }\r\n')
-# selfrun #2 (attempt 3 of run_b33.ps1, lines 114 / 262): a one-entry list without the comma + loop $l over it
-_PS_RUN_BAD = ('. (Join-Path $PSScriptRoot "x_common.ps1")\r\nWrite-LaunchFlag "run_x"\r\n'
-               '$LocalFiles = @( @("export_public.py", "5a12cacf1c71273e", "4a3c110cce0dd919") )\r\n'
+# a one-entry list without the comma + loop $l over it
+_PS_RUN_BAD = ('. (Join-Path $PSScriptRoot "demo_common.ps1")\r\nWrite-LaunchFlag "demo_run"\r\n'
+               '$LocalFiles = @( @("local_tool.py", "0000000000000001", "0000000000000002") )\r\n'
                'function Uses-Root($root) { return (Need-Root) }\r\n'
-               'try { foreach ($l in $LocalFiles) { Log-Line "LOCAL $($l[0])" } } finally { Finish-Block "run_x" "B33" "run" "" }\r\n')
-_PS_RUN_GOOD = ('. (Join-Path $PSScriptRoot "x_common.ps1")\r\nWrite-LaunchFlag "run_x"\r\n'
-                '$LocalFiles = @( ,@("export_public.py", "5a12cacf1c71273e", "4a3c110cce0dd919") )\r\n'
+               'try { foreach ($l in $LocalFiles) { Log-Line "LOCAL $($l[0])" } } finally { Finish-Block "demo_run" "B33" "run" "" }\r\n')
+_PS_RUN_GOOD = ('. (Join-Path $PSScriptRoot "demo_common.ps1")\r\nWrite-LaunchFlag "demo_run"\r\n'
+                '$ErrorActionPreference = "Stop"\r\n'                        # B34 A5: rule eap'
+                '$LocalFiles = @( ,@("local_tool.py", "0000000000000001", "0000000000000002") )\r\n'
                 'function Uses-Root($rootDir) { return (Need-Root) }\r\n'
-                'try { foreach ($lcl in $LocalFiles) { Log-Line "LOCAL $($lcl[0])" } } finally { Finish-Block "run_x" "B33" "run" "" }\r\n')
+                'try { foreach ($lcl in $LocalFiles) { Log-Line "LOCAL $($lcl[0])" } } finally { Finish-Block "demo_run" "B33" "run" "" }\r\n')
 
 
 def test_b33a4_liar_contour_guard_powershell_rules(tmp_path):
-    """Items 7 / 8: the exact pattern of selfrun #2 is red (top_case + log_var + top_loop for $l, flat_pair for the
+    """Items 7 / 8: the case-collision pattern is red (top_case + log_var + top_loop for $l, flat_pair for the
     one-entry list, dyn_shadow for a parameter that hides $Root from a callee, ascii_bytes); the fixed form is clean."""
     m = _contour("contour_b33a4_ps")
-    bad = _tree(tmp_path / "bad", {"x_common.ps1": b"\xef\xbb\xbf" + _PS_COMMON.encode("ascii"),
-                                   "run_x.ps1": b"\xef\xbb\xbf" + _PS_RUN_BAD.encode("ascii") + "# \u0442\u0435\u0441\u0442\r\n".encode("utf-8")})
-    found, errs = m.ps_check([str(bad / "x_common.ps1"), str(bad / "run_x.ps1")])
+    bad = _tree(tmp_path / "bad", {"demo_common.ps1": b"\xef\xbb\xbf" + _PS_COMMON.encode("ascii"),
+                                   "demo_run.ps1": b"\xef\xbb\xbf" + _PS_RUN_BAD.encode("ascii") + "# \u0442\u0435\u0441\u0442\r\n".encode("utf-8")})
+    found, errs = m.ps_check([str(bad / "demo_common.ps1"), str(bad / "demo_run.ps1")])
     assert not errs
     got = _rules(found)
     for want in ("ascii_bytes", "dyn_shadow", "flat_pair", "log_var", "top_case", "top_loop"):
         assert want in got, (want, found)
-    good = _tree(tmp_path / "good", {"x_common.ps1": b"\xef\xbb\xbf" + _PS_COMMON.encode("ascii"),
-                                     "run_x.ps1": b"\xef\xbb\xbf" + _PS_RUN_GOOD.encode("ascii")})
-    found2, errs2 = m.ps_check([str(good / "x_common.ps1"), str(good / "run_x.ps1")])
+    good = _tree(tmp_path / "good", {"demo_common.ps1": b"\xef\xbb\xbf" + _PS_COMMON.encode("ascii"),
+                                     "demo_run.ps1": b"\xef\xbb\xbf" + _PS_RUN_GOOD.encode("ascii")})
+    found2, errs2 = m.ps_check([str(good / "demo_common.ps1"), str(good / "demo_run.ps1")])
     assert not errs2 and found2 == [], found2
 
 
 def test_b33a4_liar_henv_strips_dirty_parent(monkeypatch):
     """Item 3: the children of the block tests do not inherit PYTHONHOME / PYTEST_ADDOPTS / OKO_B33_* of the parent
-    (selfrun / Operator profile). Without _henv a PYTHONHOME of another Python stops the child before main."""
+    (dirty parent environment). Without _henv a PYTHONHOME of another Python stops the child before main."""
     monkeypatch.setenv("PYTHONHOME", "/nonexistent/b33a4_home")
     monkeypatch.setenv("PYTHONPATH", "/nonexistent/b33a4_path")
     monkeypatch.setenv("PYTEST_ADDOPTS", "--definitely-not-an-option-b33a4")

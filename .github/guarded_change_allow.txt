@@ -12,3 +12,11 @@ guarded_change:tools/verify_control_map.py::<module>@f1dda133b02b | B33 H1.3 + v
 guarded_change:tools/weakening_guard.py::<module>@145abc056a3f | B33 H2.2 / H2.5 + v2 C3/C4 + attempt 2 G8 + attempt 3 + attempt 4 | 2026-11-25 | b33_guard_wg_tool | 1c9dfa2739a03ad6
 map_new_known_gap:docs/control_map.csv::INV-05@3525e45c25a8 | B33 v2 C1 + attempt 2 G3 | 2026-11-25 | b33_map_inv05_known_gap | dc59d446b9bb9f7d
 map_pass_drop:docs/CONTROL_MAP.md::<module>@577486a0c046 | B33 v2 C1 | 2026-11-25 | b33_map_pass_drop | bcf24685e4e6b29d
+guarded_change:.github/workflows/pytest.yml::<module>@7935bc1aae6c | B34 A4/A6: Node.js 24 actions pinned by SHA, base step copies the guard modules, header | 2026-12-01 | b34_workflow | 3b76aec2468da486
+guarded_change:docs/control_map.csv::<module>@38a6986371b1 | B34 A7: 16 tests of test_b33v2 in INV-05, the C1 part of the known_gap dropped (E-H1 stays) | 2026-12-01 | b34_map | a889eab56c828ddc
+guarded_change:src/test_ci_gate.py::<module>@2fb01de6e377 | B34 A6: reference sha256 of job control-map, Node 24 majors, GUARD_CODE tuple | 2026-12-01 | b34_ci_gate | 7547cc84e9e76412
+guarded_change:src/weakening_guard.py::<module>@3bcdd06c5aa9 | B34 A1/A2 + attempt 3 fix 1: zone = every pytest/tox/setup/pyproject/conftest/requirements file anywhere, map_import_changed | 2026-12-01 | b34_wg_src | 7e4b33f57869818f
+guarded_change:tools/guard_mutation_smoke.py::<module>@040d4c8964c2 | B34 A1/A4 + attempt 3: audit reproductions, class generators, review 4.1 / 4.4 mutants | 2026-12-01 | b34_smoke | 72396e68d48c8de0
+guarded_change:tools/impl_mutation_smoke.py::<module>@43729426c1bb | B34 L2: private-process traces removed from the docstring | 2026-12-01 | b34_impl_smoke | 6db00a10dc615bcc
+guarded_change:tools/verify_control_map.py::<module>@ab20e86be374 | B34 A2: workflow consent = sealed new line of consent_allow.txt | 2026-12-01 | b34_verifier | 938f455aee547666
+guarded_change:tools/weakening_guard.py::<module>@123f6dd4554f | B34 A2/A4: seal + ledger + stale check of consent_allow.txt, workflow guard, GUARD_CODE | 2026-12-01 | b34_wg_tool | 5009c2cf38d4611a

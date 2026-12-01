@@ -524,26 +524,53 @@ def _guard_module(root: Path):
     return mod
 
 
-def workflow_consent(root: Path, names: list[str], allow_rel: str) -> tuple[list[str], str]:
-    """(ключи без строки согласия, пояснение). Строки -- из ревизии HEAD файла allow_rel."""
+def _src_module(root: Path, name: str):
+    import importlib.util
+    f = root / "src" / (name + ".py")
+    if not f.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(name + "_vcm", f)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def workflow_consent(root: Path, names: list[str], allow_rel: str, base: str = "HEAD~1", now=None) -> tuple[list[str], str]:
+    """(keys without a usable consent line, note). B34 attempt 2 (review A8 #14): the line of
+    .github/consent_allow.txt must be NEW against the base and sealed with the base key over the version of the file
+    (src/consent_sig.py) -- format alone is not enough."""
     wg = _guard_module(root)
-    if wg is None:
-        return list(names), "no src/weakening_guard.py (format of the consent lines unknown)"
-    rc, raw = _git(root, "show", f"HEAD:{allow_rel}")
-    allow, errs = wg.parse_allow(raw.decode("utf-8-sig", "replace").splitlines() if rc == 0 else [])
+    sg = _src_module(root, "consent_sig")
+    if wg is None or sg is None:
+        return list(names), "no src/weakening_guard.py / src/consent_sig.py (consent lines cannot be checked)"
+
+    def show(rev, rel):
+        rc, raw = _git(root, "show", f"{rev}:{rel}")
+        return raw.decode("utf-8-sig", "replace") if rc == 0 else None
+    allow, errs = wg.parse_allow((show("HEAD", allow_rel) or "").splitlines())
+    base_allow, _ = wg.parse_allow((show(base, allow_rel) or "").splitlines())
+    pub_text = show(base, sg.PUB_FILE) or show("HEAD", sg.PUB_FILE)
+    pub = sg.parse_pub(pub_text.splitlines())[0] if pub_text else None
+    sigs = sg.parse_sigs((show("HEAD", sg.SIG_FILE) or "").splitlines())[0]
+    bl = sg.parse_ledger((show(base, sg.LEDGER_FILE) or "").splitlines())[0]
+    hl = sg.parse_ledger((show("HEAD", sg.LEDGER_FILE) or "").splitlines())[0]
     missing = []
     for n in names:
         rc2, b = _git(root, "rev-parse", "-q", "--verify", f"HEAD:{n}")
-        tag = b.decode("ascii", "replace").strip()[:12] if rc2 == 0 and b.strip() else "deleted"
+        tag = b.decode("ascii", "replace").strip()[:32] if rc2 == 0 and b.strip() else "deleted"
         key = f"guarded_change:{n}::<module>@{tag}"
         if key not in allow:
             missing.append(key)
+            continue
+        bad = sg.check_delta(base_allow, {key: allow[key]}, sigs, pub, bl, hl, now, {n: tag})
+        if [x for x in bad if x[0] == key] or base_allow.get(key) == allow[key]:
+            missing.append(key + " (not sealed / stale)")
     note = f"consent lines in {allow_rel}: {len(allow)}" + (f", format errors {len(errs)}" if errs else "")
     return (missing + [f"{allow_rel}: {e}" for e in errs]), note
 
 
 def delta(root: Path, rows: list[dict], base: str, csv_rel: str, errors: list = None,
-          allow_rel: str = ".github/guarded_change_allow.txt") -> list[str]:
+          allow_rel: str = ".github/consent_allow.txt", now=None) -> list[str]:
     rc, raw = _git(root, "show", f"{base}:{csv_rel}")
     lines = []
     if rc != 0:
@@ -571,7 +598,7 @@ def delta(root: Path, rows: list[dict], base: str, csv_rel: str, errors: list = 
         if not names:
             lines.append(".github/workflows touched: no")
         else:
-            miss, note = workflow_consent(root, names, allow_rel)
+            miss, note = workflow_consent(root, names, allow_rel, base, now)
             lines.append(f".github/workflows touched: YES ({', '.join(names)}); consent: "
                          + ("present" if not miss else f"MISSING for {len(miss)} -- violation") + f" ({note})")
             if errors is not None:
@@ -595,8 +622,9 @@ def run(argv: list[str]) -> int:
     ap.add_argument("--check-md", default="")
     ap.add_argument("--generated-on", default="")
     ap.add_argument("--base-rev", default="HEAD~1")
-    ap.add_argument("--guarded-allow", default=".github/guarded_change_allow.txt")
+    ap.add_argument("--guarded-allow", default=".github/consent_allow.txt")
     ap.add_argument("--require-base", action="store_true", help="B33 v2 C3: no delta base -> violation")
+    ap.add_argument("--now", default="", help="B34: checker clock YYYY-MM-DDTHH:MM:SSZ (tests only)")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
     need = [p.strip() for p in a.platforms.split(",") if p.strip()]
@@ -744,7 +772,11 @@ def run(argv: list[str]) -> int:
         base_rev = raw_b.decode("ascii", "replace").strip() if rc_b == 0 and raw_b.strip() else "refs/oko/no-published-base"
     if a.require_base and _git(root, "rev-parse", "-q", "--verify", base_rev + "^{commit}")[0] != 0:
         errors.append(f"delta base not determined ({a.base_rev}): the published commit is needed (fetch-depth 0, origin/oko-live)")
-    block += delta(root, rows, base_rev, a.csv, errors, a.guarded_allow)
+    _now = None
+    if a.now:
+        import datetime as _dt
+        _now = _dt.datetime.strptime(a.now, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=_dt.timezone.utc)
+    block += delta(root, rows, base_rev, a.csv, errors, a.guarded_allow, _now)
     for x in errors[n_err:]:                            # B33 H1.3: нарушения дельты -- тоже строки ERROR
         out(f"ERROR {x}")
     block.append(f"violations: {len(errors)}")

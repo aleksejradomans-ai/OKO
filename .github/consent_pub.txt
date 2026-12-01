@@ -1,0 +1,2 @@
+# Ed25519 public key of the consent signatures (B34 A2; guarded zone). Private key: PC only.
+ed25519 cb8dbc5eade75af71886ea8b4f8c69d56ce130c85e584d1363383af0248328b6

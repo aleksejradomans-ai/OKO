@@ -23,6 +23,8 @@
 
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import itertools
 import json
 import logging
@@ -86,10 +88,28 @@ PREFIX_NOTE_BLIND = (
 )
 
 
+# B34 attempt 3 (D4): the channel of the CURRENT request. Telegram is the default; the desktop window
+# (src/shell_channel.dispatch) sets "shell" for its own request (contextvar: asyncio.to_thread copies it).
+CHANNEL: contextvars.ContextVar = contextvars.ContextVar("oko_tv_channel", default="telegram")
+
+
+def command_hash(command: Command) -> str:
+    """sha256 of what the confirmed command will do: kind, name, needs_confirm, meta, the run function's name."""
+    run = getattr(command, "run", None)
+    return hashlib.sha256(json.dumps([command.kind, command.name, bool(command.needs_confirm),
+                                      sorted((str(k), str(v)) for k, v in (command.meta or {}).items()),
+                                      getattr(run, "__module__", ""), getattr(run, "__qualname__", repr(type(run)))],
+                                     ensure_ascii=True).encode("ascii")).hexdigest()
+
+
 @dataclass
 class _Pending:
     command: Command
     deadline: float
+    channel: str = "telegram"
+    sender: int = 0
+    cmd_hash: str = ""
+    nonce: str = ""
 
 
 class PendingStore:
@@ -98,25 +118,49 @@ class PendingStore:
     Отдельный объект, а не модульный словарь: модульное состояние течёт между
     тестами и делает их порядок значимым, а в боте с несколькими админами
     общий словарь смешал бы их ожидания.
+
+    B34 attempt 3 (D4): an entry is a ONE-SHOT TICKET bound to channel + sender id + command hash + TTL (+ nonce).
+    take_ticket() refuses another channel (kept for its own channel), another sender, a changed command and an
+    expired ticket; a taken ticket is gone (one-shot).
     """
 
     def __init__(self) -> None:
         self._items: dict[int, _Pending] = {}
 
-    def put(self, user_id: int, command: Command, now: float) -> None:
-        self._items[user_id] = _Pending(command, now + CONFIRM_TTL_S)
+    def put(self, user_id: int, command: Command, now: float, channel: str | None = None) -> None:
+        item = _Pending(command, now + CONFIRM_TTL_S)
+        item.channel, item.sender = channel or CHANNEL.get(), int(user_id)
+        item.cmd_hash, item.nonce = command_hash(command), os.urandom(8).hex()
+        self._items[user_id] = item
+
+    def take_ticket(self, user_id: int, now: float, channel: str | None = None) -> tuple[Command | None, str | None]:
+        """-> (command, None) for a valid ticket; else (None, why): no_pending | other_channel (ticket kept) |
+        other_sender | command_changed | expired (all but other_channel remove the ticket)."""
+        item = self._items.get(user_id)
+        if item is None:
+            return None, "no_pending"
+        if item.channel != (channel or CHANNEL.get()):
+            return None, "other_channel"
+        self._items.pop(user_id, None)
+        if item.sender != int(user_id):
+            return None, "other_sender"
+        if item.cmd_hash != command_hash(item.command):
+            return None, "command_changed"
+        if now >= item.deadline:
+            return None, "expired"
+        return item.command, None
 
     def take(self, user_id: int, now: float) -> tuple[Command | None, bool]:
-        """Возвращает (команда, истекло_ли). Запись снимается в любом случае."""
-        item = self._items.pop(user_id, None)
+        """Возвращает (команда, истекло_ли). Запись снимается в любом случае (канал не проверяется: прежний API)."""
+        item = self._items.get(user_id)
         if item is None:
             return None, False
-        if now >= item.deadline:
-            return None, True
-        return item.command, False
+        cmd, why = self.take_ticket(user_id, now, item.channel)
+        return cmd, why == "expired"
 
-    def pending_for(self, user_id: int) -> bool:
-        return user_id in self._items
+    def pending_for(self, user_id: int, channel: str | None = None) -> bool:
+        item = self._items.get(user_id)
+        return item is not None and (channel is None or item.channel == channel)
 
     def clear(self) -> None:
         self._items.clear()
@@ -295,6 +339,7 @@ def handle(
     admin_ids: Iterable[int] | None = None,
     now: float | None = None,
     signs: "SignSessions | None" = None,
+    channel: str | None = None,
 ) -> str:
     """Текст команды -> текст ответа. Сеть только внутри `tv_factory`.
 
@@ -313,8 +358,21 @@ def handle(
     payload = tv_nav.canonical(strip_prefix(text), extra=menu_syntax.vocabulary())   # 28.10: «ok», «vpravo», «dybp» -> слова словаря
 
     # --- ветка подтверждения ------------------------------------------------
-    if store.pending_for(user_id):
-        command, expired = store.take(user_id, moment)
+    chan = channel or CHANNEL.get()
+    if store.pending_for(user_id) and not store.pending_for(user_id, chan):
+        # B34 attempt 3 (D4): the ticket belongs to another channel -- a confirm word here is refused, nothing runs
+        if payload.lower() in CONFIRM_WORDS:
+            logger.info("[TV_BOT] confirm refused: other channel user=%s", user_id)
+            shadow_event("error", err="cancel")
+            return "Подтверждение ожидается в другом канале. Здесь ничего не выполнено."
+        prefix = ""
+    elif store.pending_for(user_id):
+        command, why = store.take_ticket(user_id, moment, chan)
+        expired = why == "expired"
+        if why in ("other_sender", "command_changed"):
+            logger.warning("[TV_BOT] confirm refused: %s user=%s", why, user_id)
+            shadow_event("error", err="cancel")
+            return "Подтверждение недействительно. Ничего не выполнено, повторите команду."
         if expired:
             shadow_event("error", err="cancel")   # только код шага, без текста и id
             prefix = "Предыдущий запрос подтверждения истёк. "
@@ -390,7 +448,7 @@ def handle(
     prefix += understood
 
     if command.needs_confirm:
-        store.put(user_id, command, moment)
+        store.put(user_id, command, moment, chan)
         logger.info("[TV_BOT] ожидание подтверждения user=%s cmd=%s", user_id, command.name)
         return (
             prefix
@@ -1191,6 +1249,19 @@ def _execute(command: Command, tv_factory: Callable[[], Any]) -> str:
         if blocked is not None:
             layer_events.record("L3", "catch", "SIGMA_HALT")
             return blocked
+        # B34 A3: the courier carries the gate's sealed one-shot pass of this command to the TV client (object check)
+        import sigma_live
+        ticket = getattr(verdict, "ticket", None)
+        try:
+            with sigma_live.carry(ticket):
+                return _execute_after_gate(command, tv_factory, verdict)
+        finally:
+            sigma_gate.close_pass(ticket)
+    return _execute_after_gate(command, tv_factory, verdict)
+
+
+def _execute_after_gate(command: Command, tv_factory: Callable[[], Any], verdict: Any) -> str:
+    """the part of _execute after the gate decision (journal / shadow run), unchanged."""
     if not shadow_enabled():
         return _execute_core(command, tv_factory, None)
     try:

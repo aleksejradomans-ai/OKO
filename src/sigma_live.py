@@ -23,9 +23,17 @@ urlopen при признаке ТВ: порт 1925 / 1926, /6/, input/key, ambi
 создании. Долгий процесс (мосты) передаёт env_file: тогда флаг -- ИЛИ окружения процесса, ИЛИ строки
 OKO_SIGMA_LIVE=1 в этом файле (.env перечитывается по изменению mtime / размера; ошибка чтения -- боевой режим,
 fail-closed). Включили боевой Σ в .env во время работы моста -- следующая запись не уходит (BypassRefused).
-Без боевого режима -- прежнее поведение. Только стандартная библиотека; ничего не делает при импорте."""
+Без боевого режима -- прежнее поведение. Только стандартная библиотека; ничего не делает при импорте.
+
+B34 A3 (audit B33a M1 + addendum 1 "untrusted courier, checkpoint at the object"): at OKO_SIGMA_LIVE=1 the TV client
+itself (tv_control.TVClient._request, before any bytes) calls check_write(): every write needs the one-shot pass the
+gate (sigma_gate) issued for exactly this command and write kind; the courier only carries it (carry()). No pass,
+forged, reused, expired or for another command -> BypassRefused. A client built by an alias import, importlib or
+getattr reaches the same _request and is refused there."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import os
 from typing import Any, Callable, Optional
@@ -60,6 +68,123 @@ def refusal(path: str) -> Optional[str]:
     except Exception:  # noqa: BLE001 - телеметрия не влияет на отказ
         pass
     return BYPASS_TEXT.format(path=path)
+
+
+_PASS: contextvars.ContextVar = contextvars.ContextVar("oko_sigma_pass", default=None)
+# B34 attempt 2 (review L5): reads are an explicit allowlist of (method, path) without a payload; all else is a write
+READS = frozenset({("GET", p) for p in ("powerstate", "audio/volume", "activities/current", "applications",
+                                        "activities/tv", "ambilight/power", "ambilight/currentconfiguration",
+                                        "ambilight/supportedstyles", "ambilight/mode", "ambilight/topology",
+                                        "ambilight/cached", "ambilight/lounge", "ambilight/processed", "system",
+                                        "context")})
+# B34b M-1: POST menuitems/settings/current is NOT a read any more (a write-capable verb); it needs a pass naming
+# ("settings_read", node) and the exact body {"nodes": [{"nodeid": node}]}.
+
+
+@contextlib.contextmanager
+def carry(ticket):
+    """B34 A3: the courier (tv_bot_handler._execute) carries the sealed pass of the gate for one command."""
+    tok = _PASS.set(ticket)
+    try:
+        yield
+    finally:
+        _PASS.reset(tok)
+
+
+def is_read(method: str, path: str, payload) -> bool:
+    m, p = str(method).upper(), str(path).lstrip("/")
+    return (m, p) in READS and m == "GET" and payload is None
+
+
+def _int(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+_NODE_KEYS = ("nodeid",)
+SETTING_VALUE_KEYS = frozenset({"Nodeid", "Controllable", "Available", "data", "string_id", "context", "type"})
+
+
+def _same(a, b) -> bool:
+    """Exact structural equality: same types at every level (bool is not int, an int subclass is not int), same keys."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return set(a) == set(b) and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def request_specs(method: str, path: str, payload, last_reads: dict = None) -> tuple:
+    """What a write request REALLY writes, as ONE spec tuple of sigma_gate.write_specs, from the WHOLE payload.
+    B34 attempt 3 + B34b M-1: the path must be exactly the API path (no slash / query / dot forms), the method POST, and
+    the payload EXACTLY the canonical body: audio/volume {"muted": False, "current": <int>}; menuitems/settings/update =
+    sigma_gate.setting_payload(node, value) of a PINNED node (exact key sets and types at every level, fixed item fields,
+    one node); menuitems/settings/current {"nodes": [{"nodeid": <int>}]} -> ("settings_read", node). The client's own
+    reads (last_reads) are not used. Anything else -> (('other', path),) = no pass fits."""
+    p = str(path)
+    other = (("other", p.lstrip("/")),)
+    if str(method).upper() != "POST" or type(payload) is not dict or p.startswith("/") and p.lstrip("/") != p[1:]:
+        return other
+    p = p[1:] if p.startswith("/") else p
+    if p == "audio/volume":
+        if set(payload) == {"muted", "current"} and payload["muted"] is False and type(payload["current"]) is int:
+            return (("volume", payload["current"]),)
+        return other
+    if p == "menuitems/settings/current":
+        nodes = payload.get("nodes")
+        if set(payload) == {"nodes"} and type(nodes) is list and len(nodes) == 1 and type(nodes[0]) is dict \
+                and set(nodes[0]) == {"nodeid"} and type(nodes[0]["nodeid"]) is int:
+            return (("settings_read", nodes[0]["nodeid"]),)
+        return other
+    if p == "menuitems/settings/update":
+        try:
+            import sigma_gate
+            v = payload["values"][0]["value"]
+            node, val = v["Nodeid"], v["data"]["value"]
+        except (KeyError, IndexError, TypeError, ImportError):
+            return other
+        if type(node) is not int or type(val) is not int:
+            return other
+        want = sigma_gate.setting_payload(node, val)
+        if want is None or not _same(payload, want):
+            return other
+        return (("setting", node, val),)
+    return other
+
+
+def check_write(method: str, path: str, payload=None, last_reads: dict = None) -> None:
+    """B34 A3, called by tv_control.TVClient._request before ANY bytes: OKO_SIGMA_LIVE=1 and anything but an
+    allowlisted read -> the gate must accept the carried pass for EXACTLY this write (kind + value); else BypassRefused."""
+    if not live():
+        return
+    if is_read(method, path, payload):
+        return
+    try:
+        import sigma_gate
+        (spec,) = request_specs(method, path, payload)
+        why = sigma_gate.consume_pass(_PASS.get(), spec)
+    except ImportError:
+        why = "sigma_module_missing"
+    if why:
+        refusal(f"TV write {path}: {why}")
+        raise BypassRefused(f"TV write {path}: {why}")
+
+
+def check_wake() -> None:
+    """B34 attempt 3 (stall rule): Wake-on-LAN at OKO_SIGMA_LIVE=1 only through the gate -- the carried pass must name
+    ('wake',). The gate maps no command to a wake today (Q6/Q10: power stays refused at live), so it is refused;
+    tv_control.wol_packet asks the same check, so the packet helper cannot be used around send_wol."""
+    if not live():
+        return
+    try:
+        import sigma_gate
+        why = sigma_gate.consume_pass(_PASS.get(), ("wake",))
+    except ImportError:
+        why = "sigma_module_missing"
+    if why:
+        refusal("wake on LAN")
+        raise BypassRefused(f"wake on LAN: {why}")
 
 
 _FILE_CACHE: dict = {}

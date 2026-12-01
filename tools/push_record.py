@@ -17,7 +17,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-import block_finish as bf  # noqa: E402
+try:
+    import block_finish as bf  # noqa: E402
+except ImportError:            # B34 A6: a stage copy (files\tools) has no src/block_finish.py next to it -> one ASCII
+    bf = None                  # line and exit 2 instead of a Python traceback (no "error Traceback" in the log)
 
 SCRIPTS = ("selfrun", "run", "stage", "promote", "cycle")
 _YES = re.compile(r"^NOTIFY sent=yes message_id=\d{1,20}$")
@@ -48,6 +51,10 @@ def main(argv=None) -> int:
     ap.add_argument("--notify-rc", type=int, required=True)
     ap.add_argument("--notify-line", default="")
     a = ap.parse_args(argv)
+    if bf is None:
+        sys.stdout.buffer.write(b"PUSH_METRIC ERROR src/block_finish.py not found next to this tool (run the tool of the "
+                                b"repository, not a stage copy) -- nothing recorded\n")
+        return 2
     ended = dt.datetime.now().replace(microsecond=0).isoformat()
     started = dt.datetime.fromisoformat(a.started).replace(microsecond=0).isoformat()
     if started > ended:

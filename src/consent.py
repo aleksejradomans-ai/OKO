@@ -32,6 +32,9 @@ SOURCES = ("telegram", "chat", "window")
 ORIGINS = ("live", "retro_summary")
 GENESIS = "0" * 16
 _QID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+# B34 A2: question_id may be the KEY of an allow line (src/weakening_guard.py: <kind>:<path>::<what>[@<hex12>]), so a
+# journal entry names the exact line it allows (tools/consent_lines.py checks key, line hash and code).
+_QKEY_RE = re.compile(r"^[a-z][a-z_]{2,40}:[^\s|:][^\s|]{0,320}$")
 _CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _TASK_RE = re.compile(r"^B\d{2}[a-z]?$")
 _SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -88,8 +91,8 @@ def validate(e: dict) -> dict:
     if src not in SOURCES:
         raise ConsentError(f"source: одно из {SOURCES}")
     qid = str(e.get("question_id") or "")
-    if not _QID_RE.match(qid):
-        raise ConsentError("question_id: [a-z0-9][a-z0-9_.-] до 64")
+    if not (_QID_RE.match(qid) or _QKEY_RE.match(qid)):
+        raise ConsentError("question_id: [a-z0-9][a-z0-9_.-] up to 64, or the key of an allow line (B34)")
     ans = e.get("answer")
     if isinstance(ans, bool) or ans not in (0, 1):
         raise ConsentError("answer: 1 | 0")

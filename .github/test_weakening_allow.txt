@@ -3,3 +3,4 @@
 # kinds: deleted_file, removed_test, fewer_asserts, new_skip, wider_tolerance. Empty list = no weakening allowed.
 # CI checks the format and uniqueness only; the entry_sha16 is checked against the local consent journal before the
 # stage push (tools/consent_lines.py). Guarded zone (conftest, workflows, map, guard code): .github/guarded_change_allow.txt
+changed_param:src/test_weakening_guard_b33.py::test_b33_paths_outside_the_zone_are_not_guarded | B34 addendum 1 R3: tools/notify.py moved from the not-guarded to the guarded list | 2026-12-01 | b34_tools_guarded_param | 1da4fdbf5a14b00a
