@@ -3,6 +3,14 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/). Новые блоки сверху. Отсчёт истории — с нулевого
 среза документации на `fdbb004`; более ранние изменения в этом файле не описаны.
 
+## [J-map] — 5ad372a
+
+### Added
+- `docs/ARCHITECTURE.md`: разделы 8–10 — карта журналов и БД (кто пишет, кто читает, откуда путь), офлайн-конвейер голоса
+  Despina (`voice_prep` → ручная генерация → `voice_cut` → `voice_check`), разметка локального и релизного контуров; учтены новые журналы B34b (`sigma_latch.jsonl`, `consent_pending/`).
+- Явно помечены пробелы: у `ratings.jsonl`, `sandbox_talk/sessions.jsonl`, `net/journal.jsonl`, `amb_music.log` читателей
+  в коде нет; потребителя клипов Despina в рабочем цикле бота нет.
+
 ## [B32h] — fdbb004
 
 ### Added

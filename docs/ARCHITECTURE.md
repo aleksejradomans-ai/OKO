@@ -131,3 +131,109 @@ flowchart LR
 - Источник карты — `docs/control_map.csv` (+ `docs/control_map_plain.csv`); `docs/CONTROL_MAP.md` генерируется
   верификатором и руками не правится. Тесты верификатора на настоящей карте используют фикстуру
   `src/control_map_junit/{windows,linux}.xml` (`src/test_verify_control_map.py`).
+
+## 8. Журналы и хранилища: кто пишет, кто читает
+
+Все пути строятся от `config.BASE_DIR` (`AI_BASE_DIR`, по умолчанию `./data`, `src/config.py:129`) или от корня
+репозитория (`data/…`, `logs/…`); у журналов с переменной окружения путь можно переопределить. Ниже — только то, что
+видно в коде; чего в коде нет, помечено «нет».
+
+```mermaid
+flowchart LR
+    BOT["bot.py"] --> EV["events.jsonl"]
+    BOT --> PR["proof_registry.jsonl"]
+    BOT --> RT["ratings.jsonl"]
+    BOT --> ST["sandbox_talk/sessions.jsonl"]
+    BOT --> LE["state/layer_events.db"]
+    BOT --> MEM["memory/memory.db, g6.db"]
+    TVH["tv_bot_handler.py"] --> SH["logs/sigma_shadow.jsonl(.1)"]
+    SG["sigma_gate.py"] --> SS["sigma_state.json"]
+    GW["net_gateway.py"] --> NJ["net/journal.jsonl"]
+    SD["sleep_digest.py"] --> OPS["ops.db"]
+    BF["block_finish.py"] --> QS["state/quarantine_state.db"]
+    LD["tools/layer_digest.py"] --> QS
+    CT["tools/consent.py"] --> CS["state/consent.db"]
+    EV --> BOT
+    PR --> CAP["capabilities.py"]
+    SH --> TOOLS["tools/sigma_*.py, check_sigma_2e.py"]
+    OPS --> HUD["hud_state.py"]
+    LE --> LD
+```
+
+| Журнал / БД | Формат | Кто пишет | Кто читает | Откуда путь |
+|---|---|---|---|---|
+| `events.jsonl` | JSONL, append | `EventLog.record` (`src/event_log.py:111`, запись `:124`); вызов из `bot.py:894` | `EventLog.recent` / `facts_block` (`event_log.py:131`, `:191`); `bot.py:900`, `:908`, `:1026` | `OKO_EVENT_LOG` или `data/events.jsonl` (`event_log.py:35-36`) |
+| `proof_registry.jsonl` | JSONL, append-only | `ProofRegistry.record` (`proof_registry.py:142`, запись `:168`); `bot.py:921` | `ProofRegistry.latest` (`:135`) → `capabilities.build_catalog` (`capabilities.py:184`), `bot.py:1015` | `OKO_PROOF_REGISTRY` или `data/proof_registry.jsonl` (`:40-41`) |
+| `ratings.jsonl` | JSONL, append | `RatingLog.record` (`rating_log.py:62`, запись `:73`); `bot.py:1226` | `RatingLog.all` (`:78`); вызовов вне тестов в коде нет (пробел) | `config.BASE_DIR / "ratings.jsonl"` (`bot.py:1226`) |
+| `sandbox_talk/sessions.jsonl` | JSONL, байтовая запись с чтением назад | `sandbox_talk._journal` (`sandbox_talk.py:2684`); путь передаёт `bot.py:1433` | читателя в коде нет (пробел) | константа `TALK_JOURNAL` (`bot.py:148`) |
+| `logs/sigma_shadow.jsonl` (+ `.1`) | JSONL, ротация в `.1` | `shadow_write` → `_shadow_append` (`tv_bot_handler.py:738`, `:725`) | `tools/sigma_shadow_stats.py`, `tools/sigma_patterns.py`, `tools/check_sigma_2e.py` (только чтение); `sigma_gate.journal_max_seq` (`sigma_gate.py:126`, `:503`) | `OKO_SIGMA_SHADOW_PATH` или `SHADOW_DEFAULT_PATH` (`tv_bot_handler.py:573`, `:651`) |
+| `sigma_state.json` | JSON, атомарная замена | `Gate` (`sigma_gate.py:475-480`) | `Gate._load_state` (`:355`) | рядом с журналом, имя `STATE_NAME` (`:70`, `:824-833`) |
+| `sigma_latch.jsonl` | JSONL, append, цепочка хэшей | `Gate` (`sigma_gate.py`, `LATCH_NAME` `:105`; открытие `ab` в блоке защёлки) | `Gate` при старте: отсутствие защёлки при наличии состояния или журнала → останов `SIGMA_LATCH_MISSING` | рядом с `sigma_state.json` (`state_path.with_name(LATCH_NAME)`) |
+| `consent_pending/` (`consent_sig_pending_<блок>.txt`) | текст, append | `consent_sig.pending_path` (`consent_sig.py`), вызов из `consent_bot.telegram_command` (`consent_bot.py:30`) | `consent_handler` (`consent_handler.py`) | `config.BASE_DIR / "consent_pending"` (`bot.py:2015`) |
+| `net/journal.jsonl`, `net/rate.json` | JSONL / JSON | `Gateway._journal`, `_rate_take` (`net_gateway.py:89-94`, `:116`) | читателя в коде нет (пробел); `rate.json` — `Gateway._rate_state` (`:96`) | `<data>/net` (`default_data_dir`, `net_gateway.py:53`) |
+| `state/consent.db` | SQLite, цепочка хэшей | `consent.add` / `add_many` (`consent.py:171`, `:136`); CLI `tools/consent.py`; из бота — `consent_handler.py:37`, `consent_bot.py:62` | `list_entries`, `verify`, `require` (`consent.py:183`, `:208`, `:234`); `tools/consent.py`, `tools/consent_lines.py` | `OKO_CONSENT_DB` или `data/state/consent.db` (`consent.py:54-58`) |
+| `state/layer_events.db` | SQLite | `layer_events.record` (`layer_events.py:171`, запись `:155`); вызовы по `bot.py` (L2, L3, L6 …) | `digest` (`:297`), `tools/layer_digest.py` (`:66`); итог → таблица в `quarantine_state.db` (`store_digest`, `:322`) | `default_db` (`layer_events.py:81`, `:85`) |
+| `state/quarantine_state.db` | SQLite | `quarantine_state.snapshot`, `record_run` (`:313`, `:477`); `block_finish.py:129`; CLI `tools/quarantine_state_cli.py` | `weekly`, `zoom`, `ghost` (`:847`, `:917`, `:669`) | `default_db` (`quarantine_state.py:129-133`) |
+| `ops.db` | SQLite | `OpsDB.commit_digest` (`ops_db.py:121`) из `sleep_digest.run_once` (`sleep_digest.py:561`) | `OpsDB.last_digest` (`:145`); `hud_state.read_sleep` (`hud_state.py:225`, только чтение) | `config.OPS_DB_PATH` (`config.py:292`) |
+| `memory/memory.db`, `memory/g6.db` | SQLite | `MemoryCore.record` / `record_exchange` (`memory_core.py:144`, `:153`); `bind_layer.py:351` (g6) | `MemoryCore` (контекст диалога), `bind_layer` | `config.MEMORY_DB_PATH` (`config.py:254`) |
+| `knowledge_base.db`, `registry_state.json` | SQLite / JSON | `knowledge_indexer.py`, `registry.py` | они же, `forget_document.py:84` | `config.DB_PATH`, `config.REGISTRY_FILEPATH` (`config.py:129-130`) |
+| Лог бота (stderr службы) | текст | стандартный `logging` в stderr (`logger.py`); файл создаёт обёртка службы (`setup_service.ps1:24-25`) | `hud_state.LogWatcher` (`hud_state.py:106`), `sleep_digest`, `process_watchdog.py:119-127` | `config.OKO_LOG_FILE` (из `OKO_LOG_FILE`, `config.py:295-296`); `tools/oko_selfcheck.py:20` берёт `logs/…` от корня репозитория |
+| `amb_music.log` | текст | дочерний процесс моста (`amb_music.py:904`, `:1101`) | читателя в коде нет (пробел) | рядом с `amb_music.json` в `BASE_DIR` (`amb_music.py:248-251`) |
+
+Режим сбора (`OKO_COLLECTOR=1`, `config.py:258-291`): `memory.db`, `g6.db` и `events.jsonl` копируются во временную папку,
+бот пишет только туда, при остановке папка удаляется; путь теневого журнала Σ режим сбора не перенаправляет
+(`tv_bot_handler.shadow_path`, `:651-661`).
+
+## 9. Голос Despina (офлайн-конвейер)
+
+Голос готовится вручную вне бота; в самом боте клипы не проигрываются: потребителя `data/voice/despina/` среди модулей
+запуска (`bot.py`, `audio*.py`, `robo_say.py`) в коде нет — это пробел, не утверждение. Звук от Despina создаётся
+в Google AI Studio оператором (`voice_kit.HOWTO`, `voice_kit.py:418`).
+
+```mermaid
+flowchart LR
+    V4["VOICE_phrases_v4.jsonl (вне репозитория)"] --> VP["tools/voice_prep.py"]
+    SRC["src/tv_commands.py, tv_nav.py, menu_syntax.py (чтение AST)"] --> VK["src/voice_kit.py"]
+    VK --> VP
+    VP --> MAN["data/voice/despina/manifest.json, catalogs.json"]
+    VP --> V5["data/voice/VOICE_phrases_v5.jsonl"]
+    VP --> BT["пачки batch_NN.txt, 00_STYLE_PROMPT.txt, 00_HOWTO.txt"]
+    BT --> AI["ручная генерация, голос Despina"]
+    AI --> WAV["batch_NN.wav"]
+    WAV --> VC["tools/voice_cut.py → src/voice_clips.py + voice_dsp.py"]
+    MAN --> VC
+    VC --> CLIPS["клипы WAV PCM 16 бит, 24 кГц, моно"]
+    CLIPS --> CHK["tools/voice_check.py → voice_clips.check_set"]
+    MAN --> CHK
+```
+
+- `tools/voice_prep.py` читает утверждённый файл v4 (счётчики сверяются с `voice_kit.EXPECTED_V4`, расхождение — выход 2),
+  строит v5, словарь `{summary}`, каталог `{cmd}` и `manifest.json` (`voice_kit.build_manifest`, `voice_kit.py:340`:
+  `"voice": "Despina"`, формат WAV PCM 16 бит, 24 000 Гц, моно). Каждый файл после записи читается обратно
+  (`write_back`, `voice_prep.py:24`). Пути `--v4`, `--data`, `--batches` задаются аргументами, в коде не зашиты;
+  значение `--incoming` по умолчанию — текстовая подсказка `<data>/voice/despina/_incoming` (`voice_prep.py:42`), а не путь.
+- Каталог `{cmd}` читает имена команд из кода маршрутов через AST (`voice_kit.cmd_catalog`, `:263`); команда без
+  формулировки → `ValueError`.
+- `tools/voice_cut.py --manifest <…> --incoming <…> --out <…>` режет пачки по паузам (`voice_clips.cut_batch`, `:37`),
+  нормализует громкость (−18 LUFS, пик −1,5 dBTP; `voice_dsp`), пишет журнал пачки `_cut_batch_NN.json`
+  (`voice_clips.py:67`). `tools/voice_check.py --manifest <…> --clips <…>` проверяет комплект: нет / лишние / формат /
+  длительность / клиппинг / пик.
+- Тесты: `src/test_voice_kit.py`, `src/test_voice_clips.py`. Модуль `src/shell_voice.py` к Despina не относится: он
+  принимает голос оператора (распознавание), файлы — во временной папке `oko_voice`.
+
+## 10. Что остаётся локальным, а что входит в релиз
+
+- `.gitignore` исключает: `.env` и `*.env`, `data/` (включая `data/voice/`, `data/state/`, `data/net/`), `logs/`,
+  `memory/` (кроме `src/oko/memory/`), `knowledge_base.db*`, `registry_state.json`, `staging/`, `snapshots/`, `*.jsonl`,
+  `sigma_state.json`, `oko_rag/chroma_db/`, `*.bak`, `*.bak_*`, `*.before_*`, `*.patch`, `.env.*` (кроме `.env.example`).
+- В индексе git ветки `oko-live` нет файлов `*.db`, `*.jsonl`, `*.wav`, `*.log`, `*.bak`; в релизный контур входят код
+  (`src/`, `oko_rag/`, `tools/`), конфигурация без секретов (`config/*.json`, `.env.example`), `docs/`, `deploy/`,
+  скрипты `*.ps1`, `.github/`, `security_tools/manifest.sha256`.
+- Копия кода для песочницы не берёт данные: `sandbox_environment.EXCLUDED_NAMES`, `EXCLUDED_FILE_PATTERNS` (базы, логи),
+  `SECRET_FILE_PATTERNS` (`sandbox_environment.py:49-58`). Запись через `guard_path` (`path_guard.py`) ограничена
+  разрешённым корнем и чёрным списком системных каталогов (`path_guard.py:33-37`).
+- Зашитые в коде абсолютные пути Windows: системные каталоги в чёрном списке `path_guard.py:33-37`; шрифты
+  `office_render.py:27-28`, `ipp_print_test.py:90`; служебный профиль `forget_document.py:27`; пример в комментарии
+  `oko_rag/rag_config.py:54`. Каталоги локальных данных вне репозитория строятся от переменной `LOCALAPPDATA` либо
+  домашней папки (например `midea_heater.py:30`, `robo_local_status.py:23`, `doc_print.py:32`). Unit-файлы `deploy/*.service`
+  содержат `/opt/oko/...` как шаблон развёртывания под Linux.
