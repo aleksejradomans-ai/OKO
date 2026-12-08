@@ -88,6 +88,7 @@ def _callback(data, user_id=111, edit_exc=None, order=None):
     query.edit_message_text = AsyncMock(side_effect=_edit)
     update = MagicMock()
     update.callback_query = query
+    update.effective_chat.id, update.effective_chat.type = user_id, "private"   # B35 fix: owner's own private chat (owner gate)
     return update
 
 

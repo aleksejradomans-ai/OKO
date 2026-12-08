@@ -19,6 +19,7 @@ from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -60,7 +61,14 @@ import rating_log        # RATING (12.11): #так/#нетак -- оценки �
 import game_mode         # GAME_MODE v2 (02.11): в игре бот живёт, мозг спит
 import amb_music         # AMB_MUSIC (04.11): подсветка под музыку своим цветом, пульт /amb
 import shell_channel     # SHELL_S1 (10.11): канал desktop для Oko Shell -- те же обработчики, что у Telegram
+import kpp_bot           # B35 part 5: KPP courier (card / press / word / text console); src/kpp.py decides
+import beacon            # B35 part 7: activity beacon (jobs counter + push); UX only
+import daily_report      # B35 part 8: "Отчёт за сутки" (addendum2 R1-R7) + shared misfire helper (Garmin evening)
+import ollama_probe      # B35 part 8: fast /api/ps check (report + TOLK "model not loaded")
+import receipts          # B35 part 6: one receipt builder, B35-TIME, B35-ANTI-ECHO, signed journal lines
 import sandbox_talk      # B18 (18.11): режим ТОЛК -- спарринг без привода, мимо маршрутизатора и судьи
+sandbox_talk.ZONE = receipts.operator_zone().tz   # B35-TIME: OKO_TZ, else home/road topology, else UTC; never guessed
+sandbox_talk.MODEL_LOADED = ollama_probe.model_loaded   # B35 part 8 (review Q5): TOLK "model not loaded" without 180 s
 import shell_voice       # B18 (18.11): голос окна -- временная запись -> общий STT -> удаление файла
 import role_guard        # ROLE_R1 (10.11): проверки роли в коде -- ложная память, первое лицо, флаги
 import host_only         # (15.11, этап 1d): Host-Only -- хозяин по id из .env (OKO_HOST_USER_ID), fail-closed
@@ -150,7 +158,8 @@ TALK_JOURNAL = config.BASE_DIR / "sandbox_talk" / "sessions.jsonl"
 
 def _talk_keyboard(active: bool) -> ReplyKeyboardMarkup:
     """Одна кнопка -- переход в другой режим."""
-    return ReplyKeyboardMarkup([[KeyboardButton(sandbox_talk.BTN_LOCK if active else sandbox_talk.BTN_TALK)]],
+    return ReplyKeyboardMarkup([[KeyboardButton(sandbox_talk.BTN_LOCK if active else sandbox_talk.BTN_TALK),
+                                 KeyboardButton(daily_report.BTN_REPORT)]],      # B35 part 8: R1 button
                                resize_keyboard=True)
 
 # DISCUSS_RESERVED_TOKENS — бюджет на всё, что добавляется к тексту
@@ -510,6 +519,15 @@ def _save_exchange_core(user_id: int, user_text: str, assistant_text: str) -> bo
     return True
 
 
+def _anti_echo(text: str) -> "receipts.Echo":
+    """B35-ANTI-ECHO: a finished-action claim is confirmed only by a known receipt id (signed journal next to
+    consent.db) or by a path + sha256 matching the file now (repo or data dir); otherwise unconfirmed."""
+    import consent as _cs
+    jr = receipts.journal_for(_cs.default_db())
+    return receipts.check(text, rids=lambda: receipts.known_rids(jr),
+                          roots=(Path(__file__).resolve().parent.parent, config.BASE_DIR))
+
+
 def _with_p1_note(response: str, persisted) -> str:
     """P1_NOTE: пометка в НАЧАЛЕ ответа (конец может обрезаться MAX_MSG_LEN),
     только при явном False. None (заглушка в тестах/старый контракт) -- без пометки."""
@@ -780,6 +798,12 @@ async def process_logic(
             layer_events.record("L2", "catch", "HISTORY_SKIPPED")
             logger.warning("[HISTORY_SKIPPED] [ROLE] false_memory user=%s word=%s — exchange not persisted", user_id, mem)
             return f"{MEM_NOTE.format(word=mem)}\n{_with_notice(raw_response, getattr(result, 'incidents', None))}"
+        echo = _anti_echo(raw_response)   # B35-ANTI-ECHO: "сделано / сохранил / записал / запустил" без доказательства
+        if not echo.confirmed:
+            layer_events.record("L2", "catch", "HISTORY_SKIPPED")
+            logger.warning("[HISTORY_SKIPPED] [ANTI_ECHO] user=%s word=%s reason=%s — exchange not persisted",
+                           user_id, echo.claim, echo.reason)
+            return receipts.tag(_with_notice(raw_response, getattr(result, "incidents", None)), echo)
         flags = role_guard.observe(sanitized_input, raw_response)   # ROLE C6/C8/C9/C10/echo: журнал
         for kind, detail in flags:
             logger.info("[ROLE] flag=%s user=%s detail=%s", kind, user_id, detail)
@@ -879,9 +903,15 @@ async def process_discuss_logic(
     # истории в обычном режиме было явно видно, что это был другой контур,
     # не обычный RAG-ответ.
     persisted = None
+    echo = _anti_echo(raw_response) if isinstance(raw_response, str) else receipts.Echo()
     if _is_error_marker(raw_response):
         logger.warning("[HISTORY_SKIPPED] Discuss core returned %s for user=%s — exchange not persisted",
                        _log_text(raw_response), user_id)
+    elif not echo.confirmed:   # B35-ANTI-ECHO: unconfirmed finished-action claim -> tagged, not a fact in memory
+        layer_events.record("L2", "catch", "HISTORY_SKIPPED")
+        logger.warning("[HISTORY_SKIPPED] [ANTI_ECHO] user=%s word=%s reason=%s — exchange not persisted",
+                       user_id, echo.claim, echo.reason)
+        return receipts.tag(_with_notice(raw_response, getattr(result, "incidents", None)), echo)
     else:
         persisted = await asyncio.to_thread(
             _save_exchange, user_id, f"[/discuss:{filename}] {sanitized_input}", raw_response
@@ -1251,6 +1281,28 @@ async def _brain_answer(app: Application, user_id: int, text: str, reserve: int 
     return core.format_final(clean[:max(200, MAX_MSG_LEN - len(core.name) - 4 - reserve)])
 
 
+
+def _owner_chat_ok(update, user_id) -> bool:
+    """B35 fix (addendum2 sec 3.2, review Q5 02.12 12:09): an admin command / message is served ONLY when it comes from
+    the admin's own private chat: from_user.id in ADMIN_USER_IDS AND chat.type == private AND chat.id == from_user.id.
+    Group / supergroup / channel (or no chat at all) -> False = silence: no answer, no side effect, no log of ids.
+    The caller keeps its own stranger branch first (stranger behaviour unchanged)."""
+    if type(user_id) is not int or user_id not in config.ADMIN_USER_IDS:
+        return False
+    chat = getattr(update, "effective_chat", None)
+    if chat is None:
+        return False
+    return getattr(chat, "type", None) == "private" and getattr(chat, "id", None) == user_id
+
+
+def _chat_private_self(update, user_id) -> bool:
+    """B35 fix: the chat is the sender's own private chat (any sender). Used where a stranger gets a refusal text
+    (/consent): the refusal stays in private, group / channel -> silence."""
+    chat = getattr(update, "effective_chat", None)
+    return (type(user_id) is int and chat is not None and getattr(chat, "type", None) == "private"
+            and getattr(chat, "id", None) == user_id)
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Маршрутизатор апдейтов Telegram. Ветвление в /discuss-режим
     (см. историю решений, Развилка Г): если user_id есть в
@@ -1262,6 +1314,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     if not update.message or not update.message.text:
         return
+    t0_ms = time.monotonic()               # B35 part 8: elapsed_ms in the "Response routed" line
 
     text = update.message.text.strip()
     user_id = update.message.from_user.id
@@ -1271,10 +1324,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized message ignored: user_id=%s len=%d", user_id, len(text))
         return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     logger.info(f"Processing message from {user_id}: len={len(text)}")
     layer_events.record("L0", "input", "TEXT")   # B31 L0: каждое входящее сообщение
     _msg_tick(user_id)                    # счётчик сообщений для расстояния контекста (текст не хранится)
 
+    # B35 part 6: the first reply after a TOLK expiry carries the current mode (BOEVOJ / TOLK) -- once.
+    talk_on = _talk.active(user_id)            # may expire lazily here (30 min of silence)
+    mode_note = _mode_note(user_id, talk_on)
     # B18: тумблер БОЕВОЙ / ТОЛК -- ДО оценок, раскладки, режима ТВ, печати и маршрутизатора.
     if text == sandbox_talk.BTN_TALK:
         await handle_talk(update, context)
@@ -1282,14 +1340,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == sandbox_talk.BTN_LOCK:
         await handle_lock(update, context)
         return
-    if _talk.active(user_id):
+    if talk_on:
         await _talk_turn(update, context, user_id, text)
         return
 
     # RATING (12.11): #так/#нетак -- до раскладки, /tv, маршрутизатора, модели и памяти; в историю не идёт.
     rated = rating_log.parse(text)
     if rated is not None:
-        await update.message.reply_text(await asyncio.to_thread(_record_rating, user_id, *rated))
+        await update.message.reply_text(mode_note + await asyncio.to_thread(_record_rating, user_id, *rated))
         return
 
     # LAYOUT_FIX (24.10): текст не в той раскладке ("ghbdtn", "зкшмуе") исправляется
@@ -1306,10 +1364,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raw_text = update.message.text.strip()   # исходный текст: layout_fix портит латиницу команд («vverh»)
         if _tv_exit_word(tv_nav.canonical(raw_text)):
             _tv_mode.pop(user_id, None)
-            await update.message.reply_text("📺 Режим телевизора выключен.")
+            await update.message.reply_text(mode_note + "📺 Режим телевизора выключен.")
             return
         _tv_mode[user_id] = time.time() + TV_MODE_S
-        await update.message.reply_text(await _tv_answer(user_id, raw_text))
+        await update.message.reply_text(mode_note + await _tv_answer(user_id, raw_text))
         _note_reply(user_id, "tv")
         return
 
@@ -1321,7 +1379,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _print_uploaded(update, last[0], print_pages)
         else:
             await update.message.reply_text(
-                "🖨 Нет документа для печати за последние 10 минут. Пришли файл с подписью «печать» "
+                mode_note + "🖨 Нет документа для печати за последние 10 минут. Пришли файл с подписью «печать» "
                 "или сначала файл, потом «печать»."
             )
         return
@@ -1330,7 +1388,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id not in discussion_sessions:
         routed = await _route_reply(context.application, user_id, text, update.message.text.strip())
         if routed is not None:
-            await _send_routed(update.message, layout_note, routed, user_id)
+            await _send_routed(update.message, mode_note + layout_note, routed, user_id)
             _note_reply(user_id, "route")
             return
 
@@ -1349,12 +1407,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _note_reply(user_id, "brain", id1 if id1 != id0 else None)   # RATING: None -- ответ не записан в историю
 
     if raw_response is None:
-        await update.message.reply_text("[ERR: SYSTEM_FAULT]")
+        await update.message.reply_text(mode_note + "[ERR: SYSTEM_FAULT]")
         return
 
-    clean_response = layout_note + core.clean_output(_explain_for_user(governor, raw_response))
+    clean_response = mode_note + layout_note + core.clean_output(_explain_for_user(governor, raw_response))
     final_response = core.format_final(clean_response[:MAX_MSG_LEN - len(core.name) - 4])
-    logger.info("Response routed to %s: len=%d sha16=%s", user_id, len(final_response), _sha16(final_response))
+    logger.info("Response routed to %s: len=%d sha16=%s elapsed_ms=%d", user_id, len(final_response),
+                _sha16(final_response), int((time.monotonic() - t0_ms) * 1000))
 
     await _reply_with_retry(update.message, final_response, user_id)
 
@@ -1365,6 +1424,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # Транспорт -> до 2 повторов, WARNING [TG_TRANSPORT] (M5b). TimedOut НЕ повторяется:
 # сообщение могло уже дойти (дубль хуже потери). Не транспорт (BadRequest) -> ERROR.
 SEND_RETRY_DELAYS_S = (2.0, 5.0)
+
+
+def _mode_note(user_id: int, talk_on: bool) -> str:
+    """B35 part 6: "[режим БОЕВОЙ · ТОЛК истёк HH:MM <zone>]" once after a TOLK expiry (job or lazy), else ""."""
+    import datetime as _dt
+    at = _talk.pop_expired(user_id)
+    if at is None:
+        return ""
+    try:
+        when = receipts.hm(_dt.datetime.fromtimestamp(at, _dt.timezone.utc), receipts.operator_zone())
+    except (receipts.ReceiptError, OverflowError, OSError, ValueError):
+        when = "время неизвестно"
+    return f"[режим {'ТОЛК' if talk_on else 'БОЕВОЙ'} · ТОЛК истёк {when}]\n"
 
 
 async def _reply_with_retry(message, text: str, user_id, reply_markup=None) -> bool:
@@ -1400,6 +1472,8 @@ async def handle_talk(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /talk attempt from user_id=%s", user_id)
         return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     _talk.start(user_id)
     logger.info("[TALK] on user=%s", user_id)
     await update.message.reply_text(sandbox_talk.T_ON, reply_markup=_talk_keyboard(True))
@@ -1413,24 +1487,47 @@ async def handle_lock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /lock attempt from user_id=%s", user_id)
         return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     _talk.stop(user_id)
     logger.info("[TALK] off user=%s", user_id)
     await update.message.reply_text(sandbox_talk.T_OFF, reply_markup=_talk_keyboard(False))
 
 
+def _is_relayed(message) -> bool:
+    """B35-TALK (addendum1 sec 6 p.1): a Telegram forward / quote / external reply is relayed DATA, never a command.
+    Real Telegram objects only (a test double without them is not relayed)."""
+    from telegram import MessageOrigin, TextQuote, ExternalReplyInfo
+    return (isinstance(getattr(message, "forward_origin", None), MessageOrigin)
+            or isinstance(getattr(message, "quote", None), TextQuote)
+            or isinstance(getattr(message, "external_reply", None), ExternalReplyInfo)
+            or getattr(message, "is_automatic_forward", None) is True)
+
+
 async def _talk_turn(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str) -> None:
-    """Ход ТОЛК: проверка входа (эвристика, не модель) -> sandbox_talk.answer (один вызов модели, мимо судьи)."""
+    """Ход ТОЛК: проверка входа (эвристика, не модель) -> sandbox_talk.answer (один вызов модели, мимо судьи).
+    B35-TALK-CORPUS: answer() writes the phrase to sessions.jsonl FIRST; a blocked phrase leaves a corpus mark
+    without its text (the hygiene filter blocked it), a failed mark is said aloud."""
     dispatcher = context.application.bot_data["dispatcher"]
     governor: AgentGovernor = context.application.bot_data["governor"]
+    channel = "window" if getattr(update.message, "_sink", None) is not None else "telegram"
+    kind = "voice" if getattr(update.message, "via_voice", False) is True else "text"     # B18d: голос окна
     result = await asyncio.to_thread(dispatcher.dispatch, text)
     if not result.is_allowed:
         critical = next((i for i in result.incidents if i.level == "CRITICAL"), None)
-        await update.message.reply_text(f"{sandbox_talk.MARKER}\n[BLOCKED: {critical.category if critical else 'UNKNOWN'}]")
+        cat = critical.category if critical else 'UNKNOWN'
+        try:
+            sandbox_talk.corpus_in(TALK_JOURNAL, {"phase": "blocked", "at_utc": sandbox_talk.utc_iso(),
+                                                  "user": sandbox_talk.uid_hash(user_id), "channel": channel,
+                                                  "kind": kind, "len": len(text), "text": "", "blocked": str(cat)})
+            note = ""
+        except sandbox_talk.CorpusWriteError:
+            note = f"\n{sandbox_talk.T_NOT_SAVED}"
+        await update.message.reply_text(f"{sandbox_talk.MARKER}\n[BLOCKED: {cat}]{note}")
         return
-    channel = "window" if getattr(update.message, "_sink", None) is not None else "telegram"
-    kind = "voice" if getattr(update.message, "via_voice", False) is True else "text"     # B18d: голос окна
+    extra = {"relayed": True} if _is_relayed(update.message) else {}       # B35-TALK: forward / quote = data
     reply = await sandbox_talk.answer(_talk, user_id, result.sanitized_text, governor._call_llm_with_timeout,
-                                      journal=TALK_JOURNAL, channel=channel, kind=kind)
+                                      journal=TALK_JOURNAL, channel=channel, kind=kind, **extra)
     await _reply_with_retry(update.message, reply[:MAX_MSG_LEN], user_id)
 
 
@@ -1474,6 +1571,8 @@ async def handle_discuss(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     user_id = update.message.from_user.id
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /discuss attempt from user_id=%s", user_id)
+        return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
 
     if not context.args:
@@ -1523,6 +1622,8 @@ async def handle_enddiscuss(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     user_id = update.message.from_user.id
     if user_id not in config.ADMIN_USER_IDS:
+        return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
 
     filename = discussion_sessions.pop(user_id, None)
@@ -1624,6 +1725,8 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user_id = msg.from_user.id
     if user_id not in config.ADMIN_USER_IDS:
         return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     if _talk.active(user_id):              # B18: в ТОЛК голосовые Telegram не скачиваются и не распознаются
         await msg.reply_text(sandbox_talk.T_TG_VOICE)
         return
@@ -1699,6 +1802,8 @@ async def handle_amb(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     if update.message.from_user.id not in config.ADMIN_USER_IDS:
         return
+    if not _owner_chat_ok(update, update.message.from_user.id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     arg = " ".join(context.args).strip().lower() if context.args else ""
     note = ""
     try:
@@ -1748,6 +1853,8 @@ async def handle_tv(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     user_id = update.message.from_user.id
     if user_id not in config.ADMIN_USER_IDS:
+        return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
 
     payload = " ".join(context.args) if context.args else ""
@@ -1908,6 +2015,8 @@ async def handle_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.effective_user.id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /memory attempt from user_id=%s", update.effective_user.id)
         return
+    if not _owner_chat_ok(update, update.effective_user.id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     from datetime import datetime as _dt
     core = _get_memory()
     inv = core.inventory(core.resolve("telegram", str(update.effective_user.id)))
@@ -2004,6 +2113,8 @@ async def handle_consent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not update.message or not update.message.from_user:
         return
     user_id = update.message.from_user.id
+    if getattr(update.message, "channel", "telegram") == "telegram" and not _chat_private_self(update, user_id):
+        return                                     # B35 fix: /consent only in the sender's own private chat; group -> silence
     import consent as _cs
     import consent_bot as _ch
     import secrets_paths as _sp
@@ -2033,6 +2144,8 @@ async def handle_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /status attempt from user_id=%s", user_id)
         return  # не подтверждаем и не отрицаем существование команды
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
 
     governor: AgentGovernor = context.application.bot_data["governor"]
     input_monitor: ComplianceMonitor = context.application.bot_data["input_monitor"]
@@ -2230,6 +2343,8 @@ async def handle_staging_callback(update: Update, context: ContextTypes.DEFAULT_
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized staging callback attempt from user_id=%s", user_id)
         await _answer_callback_safely(query, "Not authorized.", show_alert=True)
+        return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
 
     data = query.data or ""
@@ -2546,6 +2661,8 @@ async def handle_pdf_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized PDF upload attempt from user_id=%s", user_id)
         return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
 
     doc = update.message.document
     _last_document[user_id] = (doc, time.time())
@@ -2561,6 +2678,8 @@ async def handle_legacy_office(update: Update, context: ContextTypes.DEFAULT_TYP
     if not update.message or not update.message.document:
         return
     if update.message.from_user.id not in config.ADMIN_USER_IDS:
+        return
+    if not _owner_chat_ok(update, update.message.from_user.id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
     name = update.message.document.file_name or "файл"
     await update.message.reply_text(
@@ -2581,6 +2700,8 @@ async def handle_forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     user_id = update.effective_user.id
     if user_id not in config.ADMIN_USER_IDS:  # ADMIN_GATE (25.10), см. handle_memory
         logger.warning("Unauthorized /forget attempt from user_id=%s", user_id)
+        return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
     core = _get_memory()
     sid = core.resolve("telegram", str(user_id))
@@ -2618,6 +2739,8 @@ async def handle_newepoch(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /newepoch attempt from user_id=%s", user_id)
         return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     try:
         ts, n = await asyncio.to_thread(_new_epoch, user_id)
     except Exception as e:
@@ -2642,6 +2765,8 @@ async def handle_force_brain(update: Update, context: ContextTypes.DEFAULT_TYPE)
     user_id = update.message.from_user.id
     if user_id not in config.ADMIN_USER_IDS:
         logger.warning("Unauthorized /force_brain attempt from user_id=%s", user_id)
+        return
+    if not _owner_chat_ok(update, user_id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
     arg = context.args[0].strip().lower() if context.args else ""
     now = time.time()
@@ -2738,6 +2863,8 @@ async def handle_garmin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     if update.message.from_user.id not in config.ADMIN_USER_IDS:
         return
+    if not _owner_chat_ok(update, update.message.from_user.id):   # B35 fix: owner only in his own private chat; group / channel -> silence
+        return
     import datetime as _dt
     kind = "morning" if _dt.datetime.now(garmin_report.tz()).hour < 15 else "evening"
     await update.message.reply_text("⌚ Собираю данные Garmin…")
@@ -2783,6 +2910,8 @@ async def handle_cam(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not update.message or not update.message.from_user:
         return
     if update.message.from_user.id not in config.ADMIN_USER_IDS:
+        return
+    if not _owner_chat_ok(update, update.message.from_user.id):   # B35 fix: owner only in his own private chat; group / channel -> silence
         return
     if not camera_watcher.enabled():
         await update.message.reply_text("📷 Камера не настроена: нет OKO_CAM_HOST / OKO_CAM_USER в .env.")
@@ -2844,7 +2973,7 @@ async def _touch_activity(update: object, context: ContextTypes.DEFAULT_TYPE) ->
     """group=-1: отмечает активность только админов (посторонний спам не
     должен откладывать сон). Не останавливает обработку в группе 0."""
     user = getattr(update, "effective_user", None)
-    if user is not None and user.id in config.ADMIN_USER_IDS:
+    if user is not None and user.id in config.ADMIN_USER_IDS and _owner_chat_ok(update, user.id):   # B35 fix: not from a group
         _sleep_state["last_activity"] = time.time()
 
 
@@ -3015,6 +3144,308 @@ async def post_shutdown(app: Application) -> None:
     logger.info("Governor lifecycle: shutdown complete.")
 
 
+# ---- B35 R1 (task_b35 sec 4, B33r R1): the bot never executes what was queued before this process started.
+# Two layers: run_polling(drop_pending_updates=True) drops the Telegram queue at start; the date filter below (group -3,
+# before _touch_activity in group -1 and every handler in group 0) stops any update whose date is before the start of
+# this process, or that has no date. A button press is dated by its CARD message (a CallbackQuery has no date of its
+# own): a press on a card sent before the start is dropped too (cards are sent again after a restart). Dropped updates
+# get no answer at all (0 Telegram calls); the log line carries only the update kind (no text, no chat id).
+_BOOT_UTC: dict = {"ts": None}
+_STALE_MSG_KINDS = ("message", "edited_message", "channel_post", "edited_channel_post",
+                    "business_message", "edited_business_message")
+
+
+def mark_boot(now=None):
+    """Start time of this process (UTC); updates dated before it are stale."""
+    import datetime as _dt
+    _BOOT_UTC["ts"] = (now or _dt.datetime.now(_dt.timezone.utc)).astimezone(_dt.timezone.utc)
+    return _BOOT_UTC["ts"]
+
+
+def _as_utc(t):
+    import datetime as _dt
+    if not isinstance(t, _dt.datetime):
+        return None
+    return t.replace(tzinfo=_dt.timezone.utc) if t.tzinfo is None else t.astimezone(_dt.timezone.utc)
+
+
+def update_date(update) -> tuple:
+    """-> (kind, Telegram date in UTC or None). Press = date of its card message; edit = edit date; any other update
+    kind = its own date field if it has one, else None (no date -> dropped)."""
+    cq = getattr(update, "callback_query", None)
+    if cq is not None:
+        m = getattr(cq, "message", None)
+        return "callback_query", (_as_utc(getattr(m, "date", None)) if m is not None else None)
+    for kind in _STALE_MSG_KINDS:
+        m = getattr(update, kind, None)
+        if m is not None:
+            d = getattr(m, "edit_date", None) if kind.startswith("edited") else None
+            return kind, _as_utc(d or getattr(m, "date", None))
+    for kind in ("my_chat_member", "chat_member", "chat_join_request", "message_reaction", "message_reaction_count",
+                 "chat_boost", "removed_chat_boost", "inline_query", "chosen_inline_result", "shipping_query",
+                 "pre_checkout_query", "poll", "poll_answer"):
+        o = getattr(update, kind, None)
+        if o is not None:
+            return kind, _as_utc(getattr(o, "date", None))
+    return "other", None
+
+
+async def drop_stale_updates(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """group -3: an update dated before the start of this process, or without a date, stops here (no handler runs)."""
+    kind, d = update_date(update)
+    boot = _BOOT_UTC["ts"]
+    if boot is None or d is None or d < boot:
+        logger.warning("[R1] stale update dropped kind=%s", kind)
+        raise ApplicationHandlerStop
+
+
+# --- B35-UNSUP (addendum1 sec 3; task_b35_FINAL sec 2 step 4): Telegram is NOT a media channel ---------------------
+# Any message that is not plain text (photo, document, voice, video, sticker, location, contact, caption-bearing,
+# service ...) stops in group -2: an explicit text refusal to the owner in his private chat, 0 getFile, silence for
+# everyone else; the log carries only the kind (no chat id, no user id, no text).
+# Operator Q1 = [1] (02.12 12:23 CET): Telegram VOICE and the DOCUMENTS the existing handlers accept (PDF / DOCX / XLSX
+# intake + print, legacy DOC / XLS refusal text) are NOT stopped here: they reach their existing handlers unchanged
+# (owner gate there). The pass filters below are the SAME objects the handlers are registered with in main().
+DOC_INTAKE_FILTER = (filters.Document.PDF | filters.Document.FileExtension("docx")
+                     | filters.Document.FileExtension("xlsx"))
+DOC_LEGACY_FILTER = filters.Document.FileExtension("doc") | filters.Document.FileExtension("xls")
+UNSUP_PASS_FILTER = filters.VOICE | DOC_INTAKE_FILTER | DOC_LEGACY_FILTER
+UNSUP_FILTER = ((filters.UpdateType.MESSAGES | filters.UpdateType.CHANNEL_POSTS | filters.UpdateType.BUSINESS_MESSAGES)
+                & ~filters.TEXT & ~UNSUP_PASS_FILTER)
+_UNSUP_KINDS = ("photo", "document", "voice", "video", "video_note", "audio", "animation", "sticker", "location",
+                "venue", "contact", "poll", "dice", "game", "story", "paid_media", "invoice")
+
+
+def unsup_kind(message) -> str:
+    for k in _UNSUP_KINDS:
+        if getattr(message, k, None):
+            return k
+    return "caption" if getattr(message, "caption", None) else "other"
+
+
+async def refuse_unsupported(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = getattr(update, "effective_message", None)
+    user, chat = getattr(update, "effective_user", None), getattr(update, "effective_chat", None)
+    owner = bool(user is not None and chat is not None and _owner_chat_ok(update, user.id))   # B35 fix: + chat.id
+    logger.warning("[UNSUP] refused kind=%s owner=%d", unsup_kind(msg) if msg is not None else "none", int(owner))
+    if owner and msg is not None:
+        text = sandbox_talk.T_UNSUP
+        if _talk.active(user.id):
+            text = f"{sandbox_talk.MARKER}\n{text}"          # addendum3 sec 1 p.6: TOLK -> same refusal, 0 corpus lines
+        try:
+            await msg.reply_text(text)
+        except Exception as e:  # noqa: BLE001 -- the refusal never opens another path
+            logger.warning("[UNSUP] refusal not sent err=%s", type(e).__name__)
+    raise ApplicationHandlerStop
+
+
+# ------------------------------------------------------------------ B35 part 8: "Отчёт за сутки" + Garmin evening
+_ALIVE: dict = {"prev": None, "tick": None}
+_REPORT_GATE = daily_report.PressGate()
+_REPORT_WORDS = ("отчёт за сутки", "отчет за сутки")
+
+
+def _heartbeat_mtime() -> Optional[float]:
+    try:
+        return (config.BASE_DIR / "bot.heartbeat").stat().st_mtime
+    except OSError:
+        return None
+
+
+async def _send_owner_ok(bot, text) -> bool:
+    """Timer / report delivery: ONLY to the owner chat (OKO_HOST_USER_ID), never _broadcast_to_admins; True only
+    when Telegram returned the message (O-H2). Empty owner = OFF (warning without id)."""
+    owner = host_only.host_id(config)
+    if owner is None:
+        logger.warning("[REPORT] owner chat not set: report OFF")
+        return False
+    try:
+        m = await bot.send_message(chat_id=owner, text=str(text))
+        return m is not None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[REPORT] send failed: %s", type(e).__name__)
+        return False
+
+
+def _report_build(trigger: str):
+    def build(labels):
+        return daily_report.build_daily_report(trigger=trigger, labels=tuple(labels))
+    return build
+
+
+def _report_text_kind(text: str) -> str:
+    """'exact' (the button), 'tail' (button text + anything), '' (not ours)."""
+    t = (text or "").strip()
+    if t == daily_report.BTN_REPORT or t.casefold() in _REPORT_WORDS:
+        return "exact"
+    bare = t.replace(daily_report.BTN_REPORT, "отчёт за сутки", 1).lstrip("📋 ").casefold()
+    return "tail" if any(bare.startswith(w) for w in _REPORT_WORDS) else ""
+
+
+async def _report_press(update: Update, context: ContextTypes.DEFAULT_TYPE, msg, user) -> None:
+    chat = getattr(msg, "chat", None)
+    owner = host_only.host_id(config)
+    built = {}
+
+    def build(labels):
+        r = daily_report.build_daily_report(trigger="кнопка", labels=tuple(labels))
+        built["r"] = r
+        return r
+
+    async def send(text):
+        return await _send_owner_ok(context.bot, text)
+    how = await _REPORT_GATE.handle(user_id=getattr(user, "id", None), chat_id=getattr(chat, "id", None),
+                                    chat_type=getattr(chat, "type", None), owner=owner,
+                                    msg_date=getattr(msg, "date", None), build=build, send=send)
+    logger.info("[REPORT] press result=%s", how)
+    if "r" in built:
+        await asyncio.to_thread(daily_report.journal, "кнопка", built["r"], initiated_by="operator",
+                                tg_time=getattr(msg, "date", None))
+
+
+async def report_text_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """R1: exact button text intercepted BEFORE command_router / LLM / memory (group -1); a tail is refused."""
+    msg = update.message
+    if msg is None or not msg.text:
+        return
+    kind = _report_text_kind(msg.text)
+    if not kind:
+        return
+    await _touch_activity(update, context)     # B35 fix2 D-02 (M7): the owner's press IS activity (own gate inside)
+    if kind == "tail":
+        chat = msg.chat
+        if daily_report.PressGate.owner_ok(getattr(msg.from_user, "id", None), getattr(chat, "id", None),
+                                          getattr(chat, "type", None), host_only.host_id(config)):
+            await msg.reply_text(daily_report.T_TAIL_REFUSED)
+        logger.info("[REPORT] tail refused")
+        raise ApplicationHandlerStop
+    await _report_press(update, context, msg, msg.from_user)
+    raise ApplicationHandlerStop
+
+
+async def report_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """R1 inline variant: fixed callback_data; any tail / other data under the prefix -> refused, nothing runs."""
+    q = update.callback_query
+    if q is None:
+        return
+    chat = getattr(q.message, "chat", None)
+    if not daily_report.PressGate.owner_ok(getattr(q.from_user, "id", None), getattr(chat, "id", None),
+                                          getattr(chat, "type", None), host_only.host_id(config)):
+        logger.info("[REPORT] press result=refused")         # B35 fix2 D-06: a foreign press -> 0 Telegram API calls
+        raise ApplicationHandlerStop
+    await _touch_activity(update, context)                    # B35 fix2 D-02 (M7): the owner's press IS activity
+    try:
+        await q.answer()
+    except Exception:  # noqa: BLE001
+        pass
+    if q.data != daily_report.CB_REPORT:
+        logger.info("[REPORT] callback refused")
+        raise ApplicationHandlerStop
+    await _report_press(update, context, q.message, q.from_user)
+    raise ApplicationHandlerStop
+
+
+class _ReportTextFilter(filters.MessageFilter):
+    """B35 fix2 D-02: matches ONLY the report button text (exact or with a tail). Any other text does not match, so
+    group -1 goes on to the next handler (_touch_activity) -- PTB runs only the first matching handler of a group."""
+
+    def filter(self, message) -> bool:
+        return bool(_report_text_kind(getattr(message, "text", None) or ""))
+
+
+REPORT_TEXT_FILTER = filters.TEXT & ~filters.COMMAND & _ReportTextFilter(name="report_text")
+
+
+def install_daily_report(app) -> None:
+    app.add_handler(MessageHandler(REPORT_TEXT_FILTER, report_text_gate), group=-1)
+    app.add_handler(CallbackQueryHandler(report_callback, pattern=r"^dr:"), group=-1)
+
+
+def garmin_zone():
+    """B35 fix2 D-09: ONE zone rule for BOTH Garmin summaries (08:00 morning run_daily, 21:00 evening disk marker) =
+    the Operator zone of receipts: OKO_TZ -> home / road topology (OKO_TZ_HOME / OKO_TZ_ROAD) -> labelled UTC; never
+    the PC zone, never a default city (Operator Q2, RUN_SPEC_zones). The morning reads it once at bot start, the
+    evening at every check."""
+    return receipts.operator_zone()
+
+
+async def daily_check_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """R5 + addendum3 sec 2: ONE code path for both 21:00 jobs; each has its own disk marker."""
+    now = time.time()
+    prev_tick = _ALIVE.get("tick")
+    since = prev_tick if prev_tick is not None and now - prev_tick > 2 * daily_report.CHECK_INTERVAL_S else None
+    if prev_tick is None:
+        since = _ALIVE.get("prev")
+    _ALIVE["tick"] = now
+
+    async def send(text):
+        return await _send_owner_ok(context.bot, text)
+    path = daily_report.state_path(config.BASE_DIR)
+    built = {}
+
+    def build_report(labels):
+        r = daily_report.build_daily_report(trigger="таймер", labels=tuple(labels))
+        built["r"] = (r, bool(labels))
+        return r.text
+
+    res = await daily_report.run_due("daily_report", daily_report.Marker("daily_report", path), build_report, send,
+                                     now=now, since=since)
+    if "r" in built and res in ("sent", "late"):
+        await asyncio.to_thread(daily_report.journal, "опоздала" if res == "late" else "таймер", built["r"][0],
+                                initiated_by="timer")
+    if garmin_report.enabled():
+        g = {}
+
+        def build_garmin(labels):
+            try:
+                text = garmin_report.run("evening")
+            except Exception as e:  # noqa: BLE001 -- the summary failure must not stop the job queue
+                logger.error("[GARMIN] сводка evening: %s", type(e).__name__)
+                text = f"⚠️ Garmin: сводка не собрана ({type(e).__name__})."
+            g["text"] = text
+            return "\n".join(list(labels) + [text])
+        r = await daily_report.run_due("garmin_evening", daily_report.Marker("garmin_evening", path), build_garmin,
+                                       send, now=now, since=since, zone=garmin_zone())
+        if r in ("sent", "late"):
+            _event("garmin", g.get("text", ""))                  # EVENTS (этап C), as the old garmin_job
+
+
+async def gpu_sample_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """R6: nvidia-smi every 5 min in a thread (3 s timeout with kill); numbers only into ops.db."""
+    sample = await asyncio.to_thread(daily_report.gpu_query)
+    await asyncio.to_thread(daily_report.record_gpu, config.OPS_DB_PATH, sample)
+
+
+def install_beacon(app) -> None:
+    """B35 part 7: active-jobs file for the tray (reset to 0 at start) + push to the owner chat only (coalesced 60 s).
+    Heartbeat lost / restored is NOT raised here: the outside watcher (OkoWatcher, src/run_system.py) does it."""
+    import consent as _cs
+
+    async def send_owner(text) -> bool:
+        owner = host_only.host_id(config)
+        if owner is None:
+            return False
+        try:
+            await app.bot.send_message(chat_id=owner, text=str(text))
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[BEACON] push send failed: %s", type(e).__name__)
+            return False
+    app.bot_data["beacon_jobs"] = beacon.Jobs(beacon.jobs_path(config.BASE_DIR))
+    app.bot_data["beacon_push"] = beacon.BotPusher(send_owner, journal=receipts.journal_for(_cs.default_db()))
+
+
+def install_unsup_guard(app) -> None:
+    """Called by main() right after install_stale_filter: group -2, before every other handler."""
+    app.add_handler(MessageHandler(UNSUP_FILTER, refuse_unsupported), group=-2)
+
+
+def install_stale_filter(app) -> None:
+    """Called by main() right after the Application is built, before every other handler."""
+    mark_boot()
+    app.add_handler(TypeHandler(Update, drop_stale_updates), group=-3)
+
+
 def main():
     """Точка входа и инициализации рантайма."""
     # setup_logging() вызывается РОВНО ОДИН РАЗ за жизнь процесса, здесь —
@@ -3025,6 +3456,7 @@ def main():
     # свойство, которое logger.py устраняет явным предупреждением на
     # повторный вызов вместо молчаливого no-op.
     oko_logger.setup_logging()
+    logger.info("[BOOT] pid=%d sha=%s", os.getpid(), daily_report.code_sha7() or "nodata")   # B35 part 8: restarts 24h
 
     # PID-файл — единственный способ process_watchdog.py узнать, какой
     # процесс мониторить (см. историю решений: watchdog читает PID из
@@ -3093,6 +3525,13 @@ def main():
         .post_shutdown(post_shutdown)
         .build()
     )
+    install_stale_filter(app)   # B35 R1 (task_b35 sec 4): stale / undated updates stop in group -3, before all handlers
+    install_unsup_guard(app)    # B35-UNSUP: media / unsupported messages stop in group -2 (refusal, 0 getFile)
+    # B35 KPP: text gate (word / console) group -2, press handler before all callbacks; fix3 D-18: the owner's
+    # console command / word stopped in group -2 is marked as activity (M7) through the same _touch_activity
+    kpp_bot.install(app, config, activity=_touch_activity)
+    install_beacon(app)            # B35-LED: jobs counter (tray of the window) + "started" push; UX only
+    install_daily_report(app)      # B35 part 8: report button intercept (group -1), owner only, before the router
 
     app.bot_data["governor"] = governor_kernel
     app.bot_data["dispatcher"] = DataHygieneFilter()
@@ -3122,14 +3561,8 @@ def main():
         tv_bot_handler.PRE["power_on"] = _cam_before_power_on   # SAFE-06 (04.11): кадр до WoL
     app.add_handler(CallbackQueryHandler(handle_staging_callback))
     # 28.10: Word/Excel идут тем же путём, что PDF (knowledge/ -> watcher -> staging -> office_text).
-    app.add_handler(MessageHandler(
-        filters.Document.PDF | filters.Document.FileExtension("docx") | filters.Document.FileExtension("xlsx"),
-        handle_pdf_upload,
-    ))
-    app.add_handler(MessageHandler(
-        filters.Document.FileExtension("doc") | filters.Document.FileExtension("xls"),
-        handle_legacy_office,
-    ))
+    app.add_handler(MessageHandler(DOC_INTAKE_FILTER, handle_pdf_upload))      # B35 Q1: same filter object as UNSUP pass
+    app.add_handler(MessageHandler(DOC_LEGACY_FILTER, handle_legacy_office))   # B35 Q1: same filter object as UNSUP pass
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
     app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
 
@@ -3161,7 +3594,11 @@ def main():
     # WATCHDOG_HEARTBEAT_TIMEOUT_SEC=120с по умолчанию (4 пропущенных
     # heartbeat'а подряд — однозначный признак зависания, не просто
     # случайной задержки одного тика).
+    _ALIVE["prev"] = _heartbeat_mtime()    # B35 part 8: last sign of life of the previous process (before the touch)
     app.job_queue.run_repeating(heartbeat_job, interval=30.0, first=0.0)
+    # B35 part 8 (addendum2 R5, addendum3 sec 2): 21:00 jobs checked at start and every 5 min against the disk marker
+    app.job_queue.run_repeating(daily_check_job, interval=daily_report.CHECK_INTERVAL_S, first=5.0, name="daily_check")
+    app.job_queue.run_repeating(gpu_sample_job, interval=daily_report.CHECK_INTERVAL_S, first=30.0, name="gpu_sample")
     app.job_queue.run_repeating(talk_expiry_job, interval=60.0, first=60.0, name="talk_expiry")   # B18
     app.job_queue.run_repeating(memory_ttl_job, interval=6 * 3600, first=60.0)
     # M7 сон: тик раз в SLEEP_CHECK_INTERVAL_S; решение — в sleep_cycle_job.
@@ -3173,9 +3610,13 @@ def main():
 
     # GARMIN (29.10): сводки 08:00 и 21:00 по местному времени; включается наличием токенов Garmin.
     if garmin_report.enabled():
-        for _hh, _kind in ((8, "morning"), (21, "evening")):
-            app.job_queue.run_daily(garmin_job, time=garmin_report.local_time(_hh), data=_kind, name=f"garmin_{_kind}")
-        logger.info("[GARMIN] сводки включены: 08:00 и 21:00 (%s)", garmin_report.tz_name())
+        # B35 part 8 (addendum3 sec 2): the 21:00 evening summary goes through the shared misfire helper
+        # (daily_check_job, disk marker), not run_daily (APScheduler misfire_grace_time 1 s skipped it after sleep).
+        import datetime as _dt
+        _gz = garmin_zone()          # B35 fix2 D-09: the same zone rule as the evening (not garmin_report.tz())
+        app.job_queue.run_daily(garmin_job, time=_dt.time(8, 0, tzinfo=_gz.tz), data="morning", name="garmin_morning")
+        logger.info("[GARMIN] сводки включены: 08:00 (run_daily) и 21:00 (отметка на диске) (%s, %s)", _gz.tz,
+                    _gz.source)
     else:
         logger.info("[GARMIN] токенов нет — сводки выключены (garmin_sync.py login)")
 
@@ -3198,7 +3639,7 @@ def main():
     logger.info("[NET] наблюдение за сменой сети включено, интервал %.0f с", net_context.POLL_S)
 
     logger.info("Все системы верифицированы. Контур исполнения запущен.")
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)   # B35 R1 (task_b35 sec 4, B33r R1): the queue before the start is not executed
 
 
 if __name__ == "__main__":

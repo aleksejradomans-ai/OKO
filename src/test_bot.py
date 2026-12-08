@@ -363,6 +363,7 @@ def _make_update(text="привет", user_id=555, has_message=True, has_text=Tr
     update.message = MagicMock()
     update.message.text = text if has_text else None
     update.message.from_user.id = user_id
+    update.effective_chat.id, update.effective_chat.type = user_id, "private"   # B35 fix: owner's own private chat (owner gate)
     update.message.reply_text = AsyncMock()
     return update
 
@@ -453,6 +454,7 @@ def _make_status_update(user_id, has_message=True, has_from_user=True):
         update.message.from_user = None
     else:
         update.message.from_user.id = user_id
+    update.effective_chat.id, update.effective_chat.type = user_id, "private"   # B35 fix: owner's own private chat (owner gate)
     update.message.reply_text = AsyncMock()
     return update
 
@@ -537,6 +539,7 @@ def _make_callback_update(user_id, data, has_query=True, has_from_user=True):
     query.answer = AsyncMock()
     query.edit_message_text = AsyncMock()
     update.callback_query = query
+    update.effective_chat.id, update.effective_chat.type = user_id, "private"   # B35 fix: owner's own private chat (owner gate)
     return update
 
 

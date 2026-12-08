@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdi
                              QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import beacon                   # noqa: E402  B35 part 7: activity beacon (UX only, not a security control)
 import hud_state as hs          # noqa: E402
 import shell_client as sc       # noqa: E402
 
@@ -45,6 +46,7 @@ MONO = "Cascadia Mono, Consolas"
 HOTKEY_ID, WM_HOTKEY = 0x4F53, 0x0312
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
 W_PANEL, H_PANEL, H_PILL, H_PILL_INFO = 440, 680, 56, 28
+MODE_PAD = 2 * 10 + 2 * 1 + 8     # QSS #mode: padding 0 10px, border 1px, + focus/bevel reserve
 
 QSS = f"""
 QWidget#root {{ background: transparent; }}
@@ -511,6 +513,14 @@ class Shell(QWidget):
         cmd = self.mode.toggle_command()
         self._send(cmd, "ТОЛК" if cmd == "/talk" else "БОЕВОЙ")
 
+    def _fit_mode_buttons(self):
+        """B35 part 7 («БОЕВС»): the long status line of the pill took the width and clipped the mode label.
+        Each mode button keeps a minimum width = its LONGER label (both modes) in the drawn font + padding."""
+        for b in (self.b_mode, self.pill_mode):
+            fm = b.fontMetrics()
+            need = max(fm.horizontalAdvance(t) for t in sc.MODE_TEXT.values()) + MODE_PAD
+            b.setMinimumWidth(need)
+
     def _render_mode(self):
         m = self.mode.current()
         talk_on = m == sc.TALK
@@ -521,6 +531,7 @@ class Shell(QWidget):
             b.setToolTip(tip)
             b.style().unpolish(b)
             b.style().polish(b)
+        self._fit_mode_buttons()      # after polish: the #mode / #modeTalk font is the one that is drawn
         line = sc.talk_line(self.mode)
         self.talk_bar.setVisible(talk_on)
         self.talk_bar.setText(line)
@@ -700,6 +711,29 @@ class Shell(QWidget):
             ctypes.windll.user32.UnregisterHotKey(int(self.winId()), HOTKEY_ID)
 
 
+class TrayBeacon:
+    """B35-LED (addendum1 sec 4-5): tray icon of the Oko window. steady / blinking / alarm from beacon.beacon_now():
+    heartbeat AGE on every tick (never a remembered state), jobs file only when the heartbeat is fresh. UX only."""
+
+    def __init__(self, tray, base: Path, icon_fn=None, fresh_s: float = beacon.FRESH_S, clock=time.time):
+        self.tray, self.base, self.fresh_s, self.clock = tray, Path(base), fresh_s, clock
+        self.icon_fn = icon_fn or tray_icon
+        self.n, self.color, self.state = 0, None, None
+
+    def tick(self) -> str:
+        st = beacon.beacon_now(self.base, self.clock(), self.fresh_s)
+        color = beacon.tray_color(st, self.n)
+        self.n += 1
+        if color != self.color:
+            self.tray.setIcon(self.icon_fn(color))
+            self.color = color
+        if st != self.state:
+            self.tray.setToolTip({beacon.STEADY: "Око · на связи", beacon.BLINKING: "Око · идёт задача",
+                                  beacon.ALARM: "Око · нет heartbeat бота"}[st])
+            self.state = st
+        return st
+
+
 def tray_icon(color: str) -> QIcon:
     pm = QPixmap(16, 16)
     pm.fill(Qt.GlobalColor.transparent)
@@ -758,6 +792,12 @@ def main() -> int:
         tray.show()
 
     log_path, ops_path = hs.resolve_paths(REPO_ROOT, None, None)
+    if tray is not None:     # B35-LED: data dir = folder of ops.db (same AI_BASE_DIR resolution as the tacho)
+        led = TrayBeacon(tray, ops_path.parent)
+        led_timer = QTimer()
+        led_timer.timeout.connect(led.tick)
+        led_timer.start(500)
+        led.tick()
     collector = hs.HudCollector(log_path, ops_path)
     thread = QThread()
     worker = StatusWorker(collector)

@@ -75,6 +75,7 @@ def _update(text, user_id=111):
     upd = MagicMock()
     upd.message.text = text
     upd.message.from_user.id = user_id
+    upd.effective_chat.id, upd.effective_chat.type = user_id, "private"   # B35 fix: owner's own private chat (owner gate)
     upd.message.reply_text = AsyncMock()
     return upd
 

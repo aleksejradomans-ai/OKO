@@ -8,12 +8,15 @@ MISMATCH и FAILED — инциденты инфраструктуры, а не 
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Optional
 
 from ..home import HomeConfig
 from ..space import EXEC, Intent
 from .device_adapter import DeviceAdapter, DeviceError
+
+_log = logging.getLogger("oko.execution")
 
 VERIFIED, ACKNOWLEDGED, MISMATCH, FAILED = "VERIFIED", "ACKNOWLEDGED", "MISMATCH", "FAILED"
 _SEVERITY = {VERIFIED: 0, ACKNOWLEDGED: 1, MISMATCH: 2, FAILED: 3}
@@ -81,6 +84,7 @@ class CommandRouter:
 
     def execute(self, command: Command, confirmed: bool = False) -> ExecutionResult:
         if command.needs_confirm and not confirmed:
+            _log.warning("[ERR: PERMISSION_DENIED] where=command_router")   # B35 part 8: counted by the daily report
             raise PermissionError(f"{command.target}/{command.action} requires the Operator's confirmation")
         members = self.home.members(command.target)
         if not members or not self.home.supports(command.target, command.action):

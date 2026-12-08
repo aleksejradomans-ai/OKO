@@ -54,7 +54,8 @@ def test_bot_response_routed_logs_length_and_fingerprint_only():
              if c.args and isinstance(c.args[0], ast.Constant) and "Response routed" in str(c.args[0].value)]
     assert len(calls) == 1
     (call,) = calls
-    assert call.args[0].value == "Response routed to %s: len=%d sha16=%s"
+    # B35 part 8 (addendum2 sec 4): + elapsed_ms (a number, not text) for the daily report's answer times
+    assert call.args[0].value == "Response routed to %s: len=%d sha16=%s elapsed_ms=%d"
     for a in call.args[1:]:                        # текст ответа -- только внутри len() / _sha16()
         if any(isinstance(x, ast.Name) and x.id == "final_response" for x in ast.walk(a)):
             assert isinstance(a, ast.Call) and getattr(a.func, "id", "") in {"len", "_sha16"}

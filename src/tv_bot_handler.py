@@ -1217,6 +1217,7 @@ class _ProbeTV:
 
     def __getattr__(self, name: str) -> Any:
         if not name.startswith("get_"):
+            logger.warning("[ERR: PERMISSION_DENIED] where=active_probing")   # B35 part 8: counted by the daily report
             raise PermissionError("Active Probing: только чтение")
         return getattr(object.__getattribute__(self, "_tv"), name)
 

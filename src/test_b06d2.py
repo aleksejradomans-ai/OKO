@@ -371,7 +371,9 @@ def test_d2_handle_message_host_no_actuators(host_cfg, monkeypatch, t):
     monkeypatch.setattr(bot, "_bind_request", AsyncMock(side_effect=AssertionError("bind_request")))
     monkeypatch.setattr(bot, "_tv_mode_active", lambda uid: False)
     saved, gov, disp, mon = _pipeline(monkeypatch, "Ответ модели.", t)
-    asyncio.run(bot.handle_message(_update(t, HOST), _ctx(gov, disp, mon)))
+    u = _update(t, HOST)
+    u.effective_chat.id, u.effective_chat.type = HOST, "private"   # B35 fix: owner's own private chat (owner gate)
+    asyncio.run(bot.handle_message(u, _ctx(gov, disp, mon)))
     assert tv == [] and binds == []
     gov.execute_request.assert_awaited_once()
 
@@ -384,6 +386,7 @@ def test_d2_handle_message_spoof_other_admin(host_cfg, monkeypatch, t):
     monkeypatch.setattr(bot, "_tv_mode_active", lambda uid: False)
     saved, gov, disp, mon = _pipeline(monkeypatch, "лекция", t)
     u = _update(t, OTHER)
+    u.effective_chat.id, u.effective_chat.type = OTHER, "private"   # B35 fix: sender's own private chat (owner gate)
     asyncio.run(bot.handle_message(u, _ctx(gov, disp, mon)))
     gov.execute_request.assert_not_called()
     assert tv == []

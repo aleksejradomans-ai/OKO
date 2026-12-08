@@ -154,6 +154,31 @@ class _StartupEvent:
         self.src_path = src_path
 
 
+BOT_WATCH_EVERY_S = 5     # B35-LED: alert <= freshness timeout + 5 s after the last bot heartbeat
+
+
+def _bot_heartbeat_watch():
+    """B35 part 7 (addendum1 sec 5): the heartbeat-lost alert must not depend on the bot process. OkoWatcher reads
+    data/bot.heartbeat age and pushes lost / restored via tools/notify.py (owner only). Failure -> no watcher, logged."""
+    try:
+        import beacon
+        repo = Path(__file__).resolve().parent.parent
+        return beacon.HeartbeatWatch(config.BASE_DIR / "bot.heartbeat", beacon.notify_sender(repo / ".env"),
+                                     fresh_s=float(config.WATCHDOG_HEARTBEAT_TIMEOUT_SEC))
+    except Exception as e:  # noqa: BLE001 -- the file watcher keeps working without the beacon
+        logger.warning("[BEACON] bot heartbeat watch not started: %s", type(e).__name__)
+        return None
+
+
+def _watch_tick(watch) -> None:
+    if watch is None:
+        return
+    try:
+        watch.tick()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[BEACON] bot heartbeat watch tick failed: %s", type(e).__name__)
+
+
 def main():
     oko_logger.setup_logging()
 
@@ -204,10 +229,13 @@ def main():
     heartbeat_file = config.BASE_DIR / "run_system.heartbeat"
     HEARTBEAT_INTERVAL_S = 30
     tick = 0
+    bot_watch = _bot_heartbeat_watch()      # B35-LED: heartbeat of the BOT watched from OUTSIDE the bot
     try:
         while True:
             time.sleep(1)
             tick += 1
+            if tick % BOT_WATCH_EVERY_S == 0:
+                _watch_tick(bot_watch)
             if tick >= HEARTBEAT_INTERVAL_S:
                 heartbeat_file.touch()
                 tick = 0

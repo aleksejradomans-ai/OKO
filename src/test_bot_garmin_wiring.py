@@ -13,10 +13,18 @@ def _src(name):
 
 
 def test_schedule_8_and_21_with_zone_only_with_tokens():
-    i = SRC.index("if garmin_report.enabled():")
-    block = SRC[i:i + 500]
-    assert '((8, "morning"), (21, "evening"))' in block
-    assert "app.job_queue.run_daily(garmin_job, time=garmin_report.local_time(_hh)" in block
+    # B35 part 8 (addendum3 sec 2): 08:00 stays run_daily with the zone; the 21:00 evening summary moved to the
+    # shared disk-marker helper (daily_check_job -> daily_report.run_due("garmin_evening")), still only with tokens.
+    main = _src("main")
+    i = main.index("if garmin_report.enabled():")
+    block = main[i:i + 500]
+    # B35 fix2 D-09: both summaries take the zone from ONE rule (bot.garmin_zone = receipts.operator_zone); behaviour
+    # test of the equality: src/test_b35_zones.py::test_fix2_d09_garmin_morning_and_evening_same_zone_rule
+    assert "_gz = garmin_zone()" in block
+    assert 'app.job_queue.run_daily(garmin_job, time=_dt.time(8, 0, tzinfo=_gz.tz), data="morning"' in block
+    job = _src("daily_check_job")
+    assert "if garmin_report.enabled():" in job and 'run_due("garmin_evening"' in job
+    assert "zone=garmin_zone()" in job[job.index('run_due("garmin_evening"'):]
 
 
 def test_job_threads_and_broadcasts():

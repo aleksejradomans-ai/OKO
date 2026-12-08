@@ -50,7 +50,8 @@ class _Message:
 
 def _update(message: _Message):
     return SimpleNamespace(message=message, effective_user=message.from_user,
-                           effective_chat=SimpleNamespace(id=message.chat_id), callback_query=None)
+                           effective_chat=SimpleNamespace(id=message.chat_id, type="private"),   # B35 fix: the window =
+                           callback_query=None)                    # the Operator's own private channel (key-authenticated)
 
 
 def _context(app, args: Optional[List[str]] = None):

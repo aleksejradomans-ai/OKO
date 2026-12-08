@@ -44,7 +44,8 @@ def test_liar_L0_voice_download_fail(monkeypatch, tmp_path):
     monkeypatch.setattr(bot, "_download_voice", boom)
     msg = SimpleNamespace(voice=SimpleNamespace(file_unique_id="liar0"), from_user=SimpleNamespace(id=7),
                           reply_text=AsyncMock())
-    asyncio.run(bot.handle_voice(SimpleNamespace(message=msg), None))
+    asyncio.run(bot.handle_voice(SimpleNamespace(message=msg, effective_chat=SimpleNamespace(id=7, type="private")),   # B35 fix: owner's own private chat (owner gate)
+                                 None))
     exactly_one("L0", "input", "VOICE")
     exactly_one("L0", "fail", "VOICE_DL_FAIL")
 

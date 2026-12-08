@@ -14,6 +14,7 @@ import config
 
 def _update(uid):
     return SimpleNamespace(effective_user=SimpleNamespace(id=uid),
+                           effective_chat=SimpleNamespace(id=uid, type="private"),   # B35 fix: owner's own private chat (owner gate)
                            message=SimpleNamespace(reply_text=AsyncMock()))
 
 

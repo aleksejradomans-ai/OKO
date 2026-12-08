@@ -116,7 +116,8 @@ def test_touch_activity_admin_only(sleep_env):
     assert bot._sleep_state["last_activity"] == old
     asyncio.run(bot._touch_activity(SimpleNamespace(effective_user=None), None))
     assert bot._sleep_state["last_activity"] == old
-    asyncio.run(bot._touch_activity(SimpleNamespace(effective_user=SimpleNamespace(id=111)), None))
+    asyncio.run(bot._touch_activity(SimpleNamespace(effective_user=SimpleNamespace(id=111),
+                                    effective_chat=SimpleNamespace(id=111, type="private")), None))   # B35 fix: owner's own private chat (owner gate)
     assert bot._sleep_state["last_activity"] > old
 
 

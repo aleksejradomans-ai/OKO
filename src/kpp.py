@@ -1,0 +1,992 @@
+"""kpp.py -- B35 (task_b35 §1-§8): the checkpoint (KPP) on the PC -- the ONLY place where a Telegram button press becomes
+a launch of a block step. The bot is a courier: it sends the card, passes the press here and sends the receipt back.
+
+Closed action list (§2): SELFRUN -> selfrun_<block>.cmd, RUN -> run_<block>.cmd, STAGE -> push_<block>_stage.cmd,
+PROMOTE -> push_<block>_promote.cmd, MIND_ASK -> nothing is launched (a notification with a code of MIND_CODES only).
+The path of a script is built HERE from the action code and the block name (<root>\\<block>\\<name>); a path from a
+message, a button or a request file is never accepted (block names match ^b\\d{2}[a-z]?$, script names are constants).
+
+A card exists only for a request file <root>\\<block>\\REQUEST_<TASK>_<ACTION>.json (written by the reviewer / the cloud;
+TASK = 'B' + block[1:], e.g. b35 -> B35) whose block/action equal the file name and folder, and only after the
+package hash was recomputed here. Request keys (closed): block, action, optional pkg_sha16 (must equal the KPP value),
+optional seq (integer; a request is judged once per content -- a refused one is re-judged only with a new seq);
+MIND_ASK: block, action, code (MIND_CODES), optional seq. The callback carries ONLY a nonce (32 random bytes, base64url, 43 chars; button data
+'kp:<nonce>' / 'kr:<nonce>' <= 64 bytes). Everything else is in kpp.db, keyed by sha256 of the nonce (the nonce itself
+is not stored): block, action, pkg_sha16, req_sha16, issued_at, expires_at (60 min, Q4=[0]), chat_id, owner_id, used,
+state, boot_id.
+
+Press checks (§3), refusal on any: 1 from_user.id = owner and chat = the owner's private chat; 2 nonce known, issued by
+THIS bot process (boot_id), not used, not expired; 5 no other launch running (one lock row in kpp.db); 6 the nonce is
+marked used in the same transaction that takes the lock (before any launch); 3 package hash recomputed NOW = the one
+stored at issue time, and the request file unchanged; 4 the condition of the action (§2) holds, the step needs no UAC
+(Q1=[1]: no elevation, an elevated bot process launches nothing). PROMOTE needs the secret word after the button
+(Q2=[1]): only a salted scrypt fingerprint is kept (<BASE_DIR>/secrets/kpp_word.json, outside git); 3 wrong words in a
+row -> silence until the reset on the PC (tools/kpp_admin.py word-reset) + one MIND_ASK notification.
+
+Fail-closed: kpp.db is never created by the bot (tools/kpp_admin.py init, an Operator step on the PC); missing or
+unreadable kpp.db -> no cards, every press refused with code internal. Receipts (§5) are built from a whitelist of
+fields with a closed code list; anything else (a path, rtsp://, a traceback) makes the assembly fail. Every event is a
+row of the consent journal (src/consent.py, §6) with the nonce reference, the code, the Telegram server time (ts) and
+the PC time (recorded_at). Standard library only; nothing happens at import.
+
+B35 part 5 (task_b35_FINAL sec 2 step 5, addendum1 sec 2) on top of the draft of 27.11:
+- the nonce is stored as its FULL sha256 (ref = 64 hex); journal / receipts carry ref[:16] only;
+- text console: parse_console() -- deterministic allowlist ("/kpp <ACTION> <block>" or "KPP <ACTION> <block>",
+  ACTION in SELFRUN/RUN/STAGE/PROMOTE), no LLM; the card shows the CANONICAL command (canonical()), the nonce row
+  keeps sha256(canonical); at the press the command that would be executed is rebuilt from the row (action, block)
+  and its sha256 must equal the stored one -- any difference between shown and executed -> refused;
+- silence (TTL 60 min) / Reject / expired = HALT: expire_due() closes the card and journals event "halt";
+- unpressed cards of an older bot process are re-sent ONCE with new nonces (column reissued); a second restart
+  does not re-send them again;
+- the PC journal keeps the real refusal reason in question_id (kpp.<event>.<reason>.<ref16>) while the receipt
+  carries only the closed code (review Q3 of the draft)."""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+import consent as cs
+import receipts as rc
+
+ACTIONS = ("SELFRUN", "RUN", "STAGE", "PROMOTE", "MIND_ASK")
+LAUNCH_ACTIONS = ("SELFRUN", "RUN", "STAGE", "PROMOTE")
+CODES = rc.KPP_CODES     # B35 part 6: the closed code list lives in the shared receipt builder (src/receipts.py)
+RESULTS = {"GREEN": "GREEN", "RED": "RED", "REFUSED": "ОТКАЗ"}
+# Q3=[1] first list + word_reset_pc (Q2: 3 wrong words -> silence + MIND_ASK; no listed code fits -- open question)
+MIND_CODES = ("need_uac", "need_selfrun_pc", "need_q_answer", "block_ready", "block_red", "audit_needed",
+              "word_reset_pc")
+NONCE_TTL_S = 60 * 60                  # Q4=[0]: 60 minutes (road)
+WORD_WAIT_S = 5 * 60                   # the word must come within 5 min after the PROMOTE button
+WORD_MAX_FAILS = 3
+LOCK_STALE_S = 4 * 3600                # a lock older than this (bot died mid-run) is taken over
+LAUNCH_TIMEOUT_S = 3 * 3600
+SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
+SCRYPT_MAXMEM = 128 * 1024 * 1024
+
+BLOCK_RE = re.compile(r"^b\d{2}[a-z]?$")
+NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+CB_RE = re.compile(r"^(kp|kr):([A-Za-z0-9_-]{43})$")
+CB_PREFIXES = ("kp:", "kr:")
+_SHA16_RE = re.compile(r"^[0-9a-f]{16}$")
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+_REL_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,200}$")
+_UAC_CALL_RE = re.compile(r"^\s*(?!function\b|#)[^#\n]*(-Verb\s+RunAs\b|\bInvoke-Elevated\b|\brunas(\.exe)?\s)",
+                          re.IGNORECASE | re.MULTILINE)
+_UAC_OUT_RE = re.compile(r"\bfail_code=uac_(cancelled|expired)\b|\bNOT_STARTED\b")
+_SIGNAL_RE = re.compile(r"^SIGNAL: ([0-9])\b", re.MULTILINE)
+_SECRET_ENV_RE = re.compile(r"TOKEN|SECRET|PASSW|KEY|CREDENTIAL|COOKIE", re.IGNORECASE)
+SCRIPT_NAMES = {"SELFRUN": "selfrun_{b}.cmd", "RUN": "run_{b}.cmd", "STAGE": "push_{b}_stage.cmd",
+                "PROMOTE": "push_{b}_promote.cmd"}
+REQUIRES = {"RUN": "SELFRUN", "STAGE": "RUN"}     # GREEN of this action, same block and same pkg_sha16
+ERROR_ELEVATION_REQUIRED = 740
+
+DDL = (
+    "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS nonce (ref TEXT PRIMARY KEY CHECK (length(ref) = 64), block TEXT NOT NULL,
+       action TEXT NOT NULL, pkg_sha16 TEXT NOT NULL, req_sha16 TEXT NOT NULL, issued_at REAL NOT NULL,
+       expires_at REAL NOT NULL, chat_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+       state TEXT NOT NULL, boot_id TEXT NOT NULL, word_until REAL, canon_sha256 TEXT NOT NULL, msg_id INTEGER)""",
+    """CREATE TABLE IF NOT EXISTS request (req_sha16 TEXT NOT NULL, block TEXT NOT NULL, action TEXT NOT NULL,
+       boot_id TEXT NOT NULL, seen_at REAL NOT NULL, state TEXT NOT NULL, reissued INTEGER NOT NULL DEFAULT 0,
+       PRIMARY KEY (req_sha16, block, action))""",
+    """CREATE TABLE IF NOT EXISTS launch (id INTEGER PRIMARY KEY AUTOINCREMENT, ref16 TEXT NOT NULL, block TEXT NOT NULL,
+       action TEXT NOT NULL, pkg_sha16 TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL, result TEXT,
+       code TEXT)""",
+    "CREATE TABLE IF NOT EXISTS lock (id INTEGER PRIMARY KEY CHECK (id = 1), holder TEXT NOT NULL, since REAL NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS word (id INTEGER PRIMARY KEY CHECK (id = 1), fails INTEGER NOT NULL,
+       locked INTEGER NOT NULL, since REAL)""",
+)
+SCHEMA = "kpp-v2"
+
+
+class KppUnavailable(RuntimeError):
+    """kpp.db missing / unreadable / wrong schema -> the KPP is closed (fail-closed)."""
+
+
+class ReceiptError(rc.ReceiptError):
+    """A receipt field is outside the whitelist (§5) -- the receipt is not assembled."""
+
+
+# ----------------------------------------------------------------------------------------------- names and paths
+def default_root() -> Path:
+    return Path(os.getenv("OKO_KPP_ROOT", "").strip() or str(Path(__file__).resolve().parents[1] / "exchange" / "claude"))
+
+
+def default_db() -> Path:
+    env = os.getenv("OKO_KPP_DB", "").strip()
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parent.parent / "data" / "state" / "kpp.db"
+
+
+def default_word_file() -> Path:
+    import secrets_paths
+    return secrets_paths.secrets_dir() / "kpp_word.json"
+
+
+def task_of(block: str) -> str:
+    if not BLOCK_RE.match(str(block)):
+        raise ValueError("block")
+    return "B" + block[1:]
+
+
+def block_dir(root: Path, block: str) -> Path:
+    if not BLOCK_RE.match(str(block)):
+        raise ValueError("block")
+    return Path(root) / block
+
+
+def script_path(root: Path, block: str, action: str) -> Path:
+    """The ONLY way to get the path of a step: built from the action code and the block name, nothing else."""
+    if action not in SCRIPT_NAMES:
+        raise ValueError("action")
+    return block_dir(root, block) / SCRIPT_NAMES[action].format(b=block)
+
+
+def request_name(block: str, action: str) -> str:
+    return f"REQUEST_{task_of(block)}_{action}.json"
+
+
+def sha16_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()[:16]
+
+
+def sha16_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def nonce_ref(nonce: str) -> str:
+    """kpp.db keeps only this full sha256 of the nonce (64 hex); the nonce itself is never stored."""
+    return hashlib.sha256(("oko-kpp-nonce|" + nonce).encode("ascii")).hexdigest()
+
+
+# ----------------------------------------------------------------------------------------------- text console (add.1 sec 2)
+CONSOLE_ACTIONS = ("SELFRUN", "RUN", "STAGE", "PROMOTE")
+CONSOLE_REQ = "console"                     # req_sha16 of a console card: no request file behind it
+_CONSOLE_RE = re.compile(r"^(?:/kpp(?:@[A-Za-z0-9_]{1,64})?|kpp|кпп)[ \t]+([A-Za-z_]{2,12})[ \t]+([A-Za-z0-9]{2,8})[ \t]*$",
+                         re.IGNORECASE)
+_CONSOLE_HEAD = re.compile(r"^\s*(?:/kpp(?:@[A-Za-z0-9_]{1,64})?|kpp|кпп)(?:\s|$)", re.IGNORECASE)
+
+
+def canonical(action: str, block: str) -> str:
+    """The normalized form of a console / card command -- what the Operator sees and what is executed."""
+    if action not in ACTIONS or not BLOCK_RE.match(str(block)):
+        raise ValueError("canonical")
+    return f"KPP {action} {block}"
+
+
+def canon_sha256(action: str, block: str) -> str:
+    return hashlib.sha256(canonical(action, block).encode("ascii")).hexdigest()
+
+
+def parse_console(text: str):
+    """Deterministic allowlist parse (no LLM). -> (action, block) | 'invalid' (looks like a console command but is
+    not on the list) | None (not a console command: the text goes on as usual)."""
+    t = str(text or "").strip()
+    if not _CONSOLE_HEAD.match(t):
+        return None
+    if len(t) > 64 or "\n" in t:
+        return "invalid"
+    m = _CONSOLE_RE.match(t)
+    if not m:
+        return "invalid"
+    action, block = m.group(1).upper(), m.group(2).lower()
+    if action not in CONSOLE_ACTIONS or not BLOCK_RE.match(block):
+        return "invalid"
+    return action, block
+
+
+def new_nonce() -> str:
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("=")
+
+
+def stage_of(rel: str) -> str:
+    """Repo path -> its place under files\\ of the block (same mapping as run_b34 Stage-Of)."""
+    r = re.sub(r"^\.github/workflows/", "github_workflows/", rel)
+    return "files/" + re.sub(r"^\.github/", "github/", r)
+
+
+def _safe_rel(rel: str) -> bool:
+    return bool(_REL_RE.match(rel)) and ".." not in rel.split("/") and not rel.startswith("/")
+
+
+# ----------------------------------------------------------------------------------------------- package hash
+def package_sha16(root: Path, block: str) -> tuple:
+    """-> (pkg_sha16 | None, reason, scripts set). Complete package: SCRIPTS_<T>.txt ('sha16 size name') and
+    FILES_<T>.txt ('path | sha16 | base', '#BLOCK rel | sha16'), every listed file present with that sha16 (and size)."""
+    d = block_dir(root, block)
+    t = task_of(block)
+    sp, fp = d / f"SCRIPTS_{t}.txt", d / f"FILES_{t}.txt"
+    if not d.is_dir() or not sp.is_file() or not fp.is_file():
+        return None, "lists_missing", set()
+    entries, names = [], set()
+    try:
+        sb, fb = sp.read_bytes(), fp.read_bytes()
+        for ln in sb.decode("utf-8-sig").splitlines():
+            if not ln.strip() or ln.lstrip().startswith("#"):
+                continue
+            parts = ln.split()
+            if len(parts) != 3 or not _SHA16_RE.match(parts[0]) or not parts[1].isdigit() or not _NAME_RE.match(parts[2]):
+                return None, "scripts_line", set()
+            f = d / parts[2]
+            if not f.is_file() or f.stat().st_size != int(parts[1]) or sha16_file(f) != parts[0]:
+                return None, "scripts_hash", set()
+            entries.append(("S", parts[2], parts[0]))
+            names.add(parts[2])
+        for ln in fb.decode("utf-8-sig").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            if s.startswith("#BLOCK "):
+                p = [x.strip() for x in s[len("#BLOCK "):].split("|")]
+                if len(p) != 2 or not _safe_rel(p[0]) or not _SHA16_RE.match(p[1]):
+                    return None, "files_line", set()
+                f, want, kind = d / p[0], p[1], "B"
+            elif s.startswith("#"):
+                continue
+            else:
+                p = [x.strip() for x in s.split("|")]
+                if len(p) != 3 or not _safe_rel(p[0]) or not _SHA16_RE.match(p[1]):
+                    return None, "files_line", set()
+                f, want, kind = d / stage_of(p[0]), p[1], "F"
+            if not f.is_file() or sha16_file(f) != want:
+                return None, "files_hash", set()
+            entries.append((kind, p[0], want))
+    except (OSError, UnicodeDecodeError):
+        return None, "read_error", set()
+    if not names:
+        return None, "scripts_empty", set()
+    blob = cs.canonical({"scripts": sha16_bytes(sb), "files": sha16_bytes(fb), "entries": sorted(entries)})
+    return sha16_bytes(blob), "", names
+
+
+# ----------------------------------------------------------------------------------------------- elevation
+def is_elevated() -> bool:
+    """True when THIS process has an admin token (Windows) / is root. A KPP in such a process launches nothing (Q1)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        return hasattr(os, "geteuid") and os.geteuid() == 0
+    except Exception:  # noqa: BLE001 -- unknown -> treat as elevated (fail-closed)
+        return True
+
+
+def needs_uac(script: Path) -> bool:
+    """The step itself asks for elevation (its .cmd or its own .ps1 calls RunAs / Invoke-Elevated outside a comment
+    or a function definition). Such a step is never launched by the button: code uac_needed, UAC by hand (Q1=[1])."""
+    for f in (script, script.with_suffix(".ps1")):
+        try:
+            if f.is_file() and _UAC_CALL_RE.search(f.read_text(encoding="utf-8-sig", errors="replace")):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+# ----------------------------------------------------------------------------------------------- receipt (§5)
+_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$")
+_FORBIDDEN = re.compile(r"[\\/]|://|rtsp|traceback|exception|error|\b\d{1,3}(\.\d{1,3}){3}\b|[A-Za-z]:\\",
+                        re.IGNORECASE)
+
+
+def build_receipt(*, block: str, action: str, result: str, code: str, pkg_sha16: str, duration_s, time_utc,
+                  zone: Optional["rc.Zone"] = None) -> "rc.Receipt":
+    """Whitelist receipt: block, action, result (GREEN / RED / REFUSED), code (closed list), pkg sha16, duration, time.
+    Any other value (a path, a URL, a traceback, free text) -> ReceiptError; nothing else is ever added.
+    B35 part 6: assembled by the ONE shared builder (receipts.build): time stored UTC, shown in the Operator zone
+    WITH its label (zone = explicit setting / home-road topology, else UTC); no label -> no receipt; receipt id line."""
+    if not (block == "-" or BLOCK_RE.match(str(block))):
+        raise ReceiptError("block")
+    if not (action == "-" or action in ACTIONS):
+        raise ReceiptError("action")
+    if result not in RESULTS:
+        raise ReceiptError("result")
+    if code not in CODES:
+        raise ReceiptError("code")
+    if not (pkg_sha16 == "-" or (isinstance(pkg_sha16, str) and _SHA16_RE.match(pkg_sha16))):
+        raise ReceiptError("pkg_sha16")
+    if isinstance(duration_s, bool) or not isinstance(duration_s, int) or not 0 <= duration_s < 10 ** 6:
+        raise ReceiptError("duration")
+    if isinstance(time_utc, str) and not _TIME_RE.match(time_utc):
+        raise ReceiptError("time")
+    if (result == "GREEN") != (code == "ok"):
+        raise ReceiptError("result_code")
+    task = task_of(block) if block != "-" else "-"
+    extra = ["нужны права администратора: подойди к ПК (UAC -- руками)"] if code == "uac_needed" else []
+    try:
+        return rc.build("kpp", {"block": task, "action": action, "result": RESULTS[result], "code": code,
+                                "pkg_sha16": pkg_sha16, "duration_s": duration_s},
+                        when=time_utc, zone=rc.operator_zone() if zone is None else zone, title="КПП · квитанция",
+                        lines=["блок {block} · {action}", "итог {result} · код {code}", "пакет {pkg_sha16}",
+                               "длительность {duration_s} с"], extra=extra)
+    except rc.ReceiptError as e:
+        raise ReceiptError(*e.args) from e
+
+
+def fmt_time(t: Optional[dt.datetime], zone: Optional["rc.Zone"] = None) -> str:
+    """B35-TIME: shown in the Operator zone with its label (a naive time is taken as UTC: Telegram dates are UTC)."""
+    t = t or dt.datetime.now(dt.timezone.utc)
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return rc.show(t, rc.operator_zone() if zone is None else zone)
+
+
+def mind_ask_text(code: str, block: str) -> str:
+    if code not in MIND_CODES:
+        raise ReceiptError("mind_code")
+    return f"Штаб ждёт твоего действия: {code} · блок {task_of(block)}"
+
+
+def card_text(block: str, action: str, pkg: str) -> str:
+    return (f"КПП · пакет готов\nкоманда: {canonical(action, block)}\nsha256 команды: {canon_sha256(action, block)[:16]}\n"
+            f"блок {task_of(block)} · действие {action}\nпакет {pkg}\n"
+            f"кнопка действует {NONCE_TTL_S // 60} мин; тишина / Отклонить / истёк срок = HALT"
+            + ("\nпосле кнопки -- секретное слово" if action == "PROMOTE" else ""))
+
+
+# ----------------------------------------------------------------------------------------------- results
+@dataclass
+class Decision:
+    go: bool
+    code: str                      # one of CODES (or "word_needed" / "rejected" for the bot's flow)
+    block: str = "-"
+    action: str = "-"
+    pkg_sha16: str = "-"
+    ref16: str = "-"
+    nonce: str = ""
+    extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class Card:
+    nonce: str
+    block: str
+    action: str
+    pkg_sha16: str
+    chat_id: int
+    text: str
+    canon: str = ""
+
+
+@dataclass
+class Notice:
+    block: str
+    code: str
+    text: str
+
+
+def _default_launcher(script: Path, cwd: Path, log_path: Path, timeout_s: int) -> tuple:
+    """cmd.exe /d /c <script> in the block folder, no shell string, no elevation, secrets stripped from the
+    environment; output to a log file in the block folder (never to the receipt). -> (returncode, output text)."""
+    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV_RE.search(k)}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with open(log_path, "wb") as lf:
+        p = subprocess.run(["cmd.exe", "/d", "/c", str(script)], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=lf,
+                           stderr=subprocess.STDOUT, env=env, timeout=timeout_s, creationflags=flags, shell=False)
+    return p.returncode, log_path.read_bytes().decode("utf-8", "replace")
+
+
+# ----------------------------------------------------------------------------------------------- the checkpoint
+class Kpp:
+    def __init__(self, *, root: Optional[Path] = None, db: Optional[Path] = None, journal_db: Optional[Path] = None,
+                 word_file: Optional[Path] = None, launcher: Optional[Callable] = None,
+                 clock: Callable[[], float] = time.time, elevated: Callable[[], bool] = is_elevated):
+        self.root = Path(root or default_root())
+        self.db = Path(db or default_db())
+        self.journal_db = Path(journal_db) if journal_db else cs.default_db()
+        self.word_file = Path(word_file) if word_file else None
+        self.launcher = launcher or _default_launcher
+        self.clock = clock
+        self.elevated = elevated
+        self.boot_id = secrets.token_hex(8)
+        self._mutex = threading.Lock()
+        self.available()            # raises KppUnavailable when kpp.db is missing -- the bot keeps the KPP closed
+        self._retire_old_boot()
+
+    # ---- database (never created here: tools/kpp_admin.py init)
+    def _con(self) -> sqlite3.Connection:
+        if not self.db.is_file():
+            raise KppUnavailable("kpp_db_missing")
+        try:
+            con = sqlite3.connect(self.db.resolve().as_uri() + "?mode=rw", uri=True, timeout=10, isolation_level=None)
+            row = con.execute("SELECT v FROM meta WHERE k = 'schema'").fetchone()
+        except sqlite3.Error as e:
+            raise KppUnavailable("kpp_db_unreadable") from e
+        if not row or row[0] != SCHEMA:
+            con.close()
+            raise KppUnavailable("kpp_db_schema")
+        return con
+
+    def available(self) -> None:
+        self._con().close()
+
+    def _retire_old_boot(self) -> None:
+        con = self._con()
+        try:
+            con.execute("UPDATE nonce SET used = 1, state = 'retired' WHERE used = 0 AND boot_id != ?", (self.boot_id,))
+            # a card of an older bot process that was never pressed is re-issued once by this process
+            # re-sent ONCE (draft Q5): a card already re-issued after a restart is not re-sent again
+            con.execute("UPDATE request SET state = 'retired' WHERE state = 'carded' AND reissued = 0 AND boot_id != ? AND "
+                        "EXISTS (SELECT 1 FROM nonce n WHERE n.req_sha16 = request.req_sha16 AND n.block = request.block "
+                        "AND n.action = request.action AND n.state = 'retired')", (self.boot_id,))
+            con.execute("UPDATE request SET state = 'halt_restart' WHERE state = 'carded' AND reissued >= 1 AND "
+                        "boot_id != ?", (self.boot_id,))
+        finally:
+            con.close()
+
+    def _word_path(self) -> Path:
+        return self.word_file or default_word_file()
+
+    # ---- journal (§6): one consent row per event; ts = Telegram server time, recorded_at = PC time
+    # B35 part 6: who signs each journal line. KPP is deterministic -> checked_by_model "none" (LLM: none).
+    # initiated_by: the card origin (request file = mind, text console = operator); confirmed_by_human: operator only
+    # where a human act (press / word / reject) is part of the event.
+    HUMAN_EVENTS = ("press", "launch", "result", "reject", "word", "refuse_reason")
+    OPERATOR_EVENTS = ("console", "word")
+    JOURNAL_EVENTS = ("refuse", "notice", "card", "halt", "launch", "result", "reject", "press", "refuse_reason",
+                      "console", "word")
+
+    def _origin(self, ref16: str) -> str:
+        if not re.match(r"^[0-9a-f]{16}$", str(ref16)):
+            return "mind"
+        try:
+            con = self._con()
+        except KppUnavailable:
+            return "mind"
+        try:
+            row = con.execute("SELECT req_sha16 FROM nonce WHERE substr(ref, 1, 16) = ? LIMIT 1", (ref16,)).fetchone()
+        finally:
+            con.close()
+        return "operator" if row and row[0] == CONSOLE_REQ else "mind"
+
+    def journal(self, event: str, code: str, *, block: str, action: str, pkg: str, ref16: str,
+                tg_time: Optional[dt.datetime], answer: int, reason: str = "", rid: str = "",
+                signers: Optional[dict] = None) -> str:
+        """One consent row (existing layer) + one signed line in journal_b35.jsonl next to consent.db; the consent
+        row's question_sha16 is the sha16 of the signed line body, so the signers are bound to the consent chain."""
+        if event not in self.JOURNAL_EVENTS:
+            raise rc.JournalError("event")
+        pc = dt.datetime.now()
+        exact = tg_time is not None
+        t = tg_time if exact else dt.datetime.now(dt.timezone.utc)
+        if t.tzinfo is not None:
+            t = t.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        ts = t
+        task = task_of(block) if BLOCK_RE.match(str(block)) else None
+        rs = reason if re.match(r"^[a-z][a-z0-9_]{0,24}$", str(reason or "")) else ""
+        qid = f"kpp.{event}.{rs + '.' if rs else ''}{ref16 if re.match(r'^[0-9a-f]{16}$', ref16) else 'none'}"
+        sg = signers if signers is not None else {
+            "initiated_by": "operator" if event in self.OPERATOR_EVENTS else self._origin(ref16),
+            "checked_by_model": "none",
+            "confirmed_by_human": "operator" if event in self.HUMAN_EVENTS else "no"}
+        body = rc.journal_body(event, code, **sg, fields={"block": str(block), "action": str(action), "pkg": str(pkg),
+                                                         "ref": str(ref16), "reason": rs, "boot": self.boot_id},
+                               tg_time=ts.replace(tzinfo=dt.timezone.utc) if exact else None, rid=rid)
+        r = cs.add({"ts": ts.isoformat(), "ts_exact": exact, "source": "telegram", "question_id": qid,
+                    "answer": int(answer), "question_sha16": rc.body_sha16(body), "question_code": "kpp_" + code,
+                    "task": task, "origin": "live"}, self.journal_db, now=pc)
+        rc.append_journal(rc.journal_for(self.journal_db), {**body, "entry_id": r["entry_id"]})
+        return r["entry_id"]
+
+    # ---- requests -> cards / notices
+    def _read_request(self, block: str, path: Path) -> tuple:
+        """-> (action, data, req_sha16) | raises ValueError(code). Exactly the allowed keys; block/action = file name."""
+        raw = path.read_bytes()
+        if len(raw) > 4096:
+            raise ValueError("size")
+        data = json.loads(raw.decode("utf-8-sig"))
+        m = re.match(r"^REQUEST_(B\d{2}[a-z]?)_([A-Z_]+)\.json$", path.name)
+        if not isinstance(data, dict) or not m or m.group(1) != task_of(block):
+            raise ValueError("name")
+        action = m.group(2)
+        if action not in ACTIONS:
+            raise ValueError("action")
+        allowed = {"block", "action", "pkg_sha16", "seq"} if action != "MIND_ASK" else {"block", "action", "code", "seq"}
+        if set(data) - allowed or data.get("block") != block or data.get("action") != action:
+            raise ValueError("fields")
+        if action == "MIND_ASK" and data.get("code") not in MIND_CODES:
+            raise ValueError("mind_code")
+        seq = data.get("seq", 0)
+        if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < 10 ** 9:
+            raise ValueError("seq")
+        if "pkg_sha16" in data and not (isinstance(data["pkg_sha16"], str) and _SHA16_RE.match(data["pkg_sha16"])):
+            raise ValueError("pkg_field")
+        return action, data, sha16_bytes(raw)
+
+    def scan(self, owner_id: Optional[int]) -> list:
+        """New request files -> [Card | Notice]. A request is handled once per content (req_sha16); a refused one is
+        journaled (code precondition / pkg_changed) and gets no card. owner_id None (Host-Only closed) -> nothing."""
+        out = []
+        if type(owner_id) is not int or owner_id <= 0:
+            return out
+        if not self.root.is_dir():
+            return out
+        for d in sorted(self.root.iterdir()):
+            if not d.is_dir() or not BLOCK_RE.match(d.name):
+                continue
+            for f in sorted(d.glob("REQUEST_*.json")):
+                item = self._scan_one(d.name, f, owner_id)
+                if item is not None:
+                    out.append(item)
+        return out
+
+    def _seen(self, con, req16: str, block: str, action: str) -> bool:
+        return con.execute("SELECT 1 FROM request WHERE req_sha16 = ? AND block = ? AND action = ? AND state != 'retired'",
+                           (req16, block, action)).fetchone() is not None
+
+    def _scan_one(self, block: str, f: Path, owner_id: int):
+        try:
+            raw16 = sha16_file(f)
+        except OSError:
+            return None
+        con = self._con()
+        try:
+            m = re.match(r"^REQUEST_B\d{2}[a-z]?_([A-Z_]+)\.json$", f.name)
+            act_name = m.group(1) if m and m.group(1) in ACTIONS else "-"
+            if self._seen(con, raw16, block, act_name):
+                return None
+            now = self.clock()
+            try:
+                action, data, req16 = self._read_request(block, f)
+            except (ValueError, OSError, UnicodeDecodeError):
+                con.execute("INSERT OR IGNORE INTO request VALUES (?, ?, ?, ?, ?, 'refused', 0)",
+                            (raw16, block, act_name, self.boot_id, now))
+                self.journal("refuse", "precondition", block=block, action=act_name, pkg="-", ref16="-",
+                             tg_time=None, answer=0)
+                return None
+            if action == "MIND_ASK":
+                con.execute("INSERT OR IGNORE INTO request VALUES (?, ?, ?, ?, ?, 'notice', 0)",
+                            (req16, block, action, self.boot_id, now))
+                self.journal("notice", "ok", block=block, action=action, pkg="-", ref16="-", tg_time=None, answer=1)
+                return Notice(block, data["code"], mind_ask_text(data["code"], block))
+            pkg, why, _names = package_sha16(self.root, block)
+            code = ""
+            if pkg is None or ("pkg_sha16" in data and data["pkg_sha16"] != pkg):
+                code = "pkg_changed"
+            else:
+                code = self._condition(con, block, action, pkg)
+            if code:
+                con.execute("INSERT OR IGNORE INTO request VALUES (?, ?, ?, ?, ?, 'refused', 0)",
+                            (req16, block, action, self.boot_id, now))
+                self.journal("refuse", code, block=block, action=action, pkg=pkg or "-", ref16="-", tg_time=None,
+                             answer=0)
+                return None
+            prev = con.execute("SELECT state, reissued FROM request WHERE req_sha16 = ? AND block = ? AND action = ?",
+                               (req16, block, action)).fetchone()
+            reissued = 1 if prev is not None and prev[0] == "retired" else 0
+            return self._issue(con, block, action, pkg, req16, owner_id, now, reissued)
+        finally:
+            con.close()
+
+    def _issue(self, con, block: str, action: str, pkg: str, req16: str, owner_id: int, now: float,
+               reissued: int = 0) -> "Card":
+        nonce = new_nonce()
+        con.execute("BEGIN IMMEDIATE")
+        if req16 != CONSOLE_REQ:
+            con.execute("INSERT OR REPLACE INTO request VALUES (?, ?, ?, ?, ?, 'carded', ?)",
+                        (req16, block, action, self.boot_id, now, reissued))
+        con.execute("INSERT INTO nonce (ref, block, action, pkg_sha16, req_sha16, issued_at, expires_at, chat_id, "
+                    "owner_id, used, state, boot_id, canon_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'issued', ?, ?)",
+                    (nonce_ref(nonce), block, action, pkg, req16, now, now + NONCE_TTL_S, owner_id, owner_id,
+                     self.boot_id, canon_sha256(action, block)))
+        con.execute("COMMIT")
+        return Card(nonce, block, action, pkg, owner_id, card_text(block, action, pkg), canonical(action, block))
+
+    def console(self, text: str, *, user_id, chat_id, chat_type: str, owner_id: Optional[int]):
+        """Text console (addendum1 sec 2): -> None (not a console command) | Card | Decision (refused, closed code).
+        Same owner / private-chat rule and the same package + condition checks as a request card."""
+        parsed = parse_console(text)
+        if parsed is None:
+            return None
+        if type(owner_id) is not int or user_id != owner_id or chat_type != "private" or chat_id != owner_id:
+            return Decision(False, "wrong_user", extra={"reason": "console_wrong_user"})
+        if parsed == "invalid":
+            return Decision(False, "precondition", extra={"reason": "console_not_allowlisted"})
+        action, block = parsed
+        con = self._con()
+        try:
+            pkg, _why, _n = package_sha16(self.root, block)
+            if pkg is None:
+                return Decision(False, "pkg_changed", block, action, extra={"reason": "console_pkg_incomplete"})
+            code = self._condition(con, block, action, pkg)
+            if code:
+                return Decision(False, code, block, action, pkg, extra={"reason": "console_condition"})
+            return self._issue(con, block, action, pkg, CONSOLE_REQ, owner_id, self.clock())
+        finally:
+            con.close()
+
+    def card_sent(self, card: Card, tg_time: Optional[dt.datetime], msg_id: Optional[int] = None) -> bool:
+        """Journal 'card issued' after Telegram accepted the card; journal failure -> the nonce is killed."""
+        ref = nonce_ref(card.nonce)
+        if type(msg_id) is int:
+            con = self._con()
+            try:
+                con.execute("UPDATE nonce SET msg_id = ? WHERE ref = ?", (msg_id, ref))
+            finally:
+                con.close()
+        try:
+            self.journal("card", "ok", block=card.block, action=card.action, pkg=card.pkg_sha16, ref16=ref[:16],
+                         tg_time=tg_time, answer=1)
+            return True
+        except Exception:  # noqa: BLE001
+            self.kill(card.nonce)
+            return False
+
+    def kill(self, nonce: str) -> None:
+        con = self._con()
+        try:
+            con.execute("UPDATE nonce SET used = 1, state = 'killed' WHERE ref = ?", (nonce_ref(nonce),))
+        finally:
+            con.close()
+
+    def expire_due(self) -> list:
+        """Silence until the TTL = HALT: unpressed nonces past their time are closed (used, state 'expired') and
+        journaled as event 'halt'. -> [(chat_id, msg_id, block, action)] of the cards to close in Telegram."""
+        con = self._con()
+        out = []
+        try:
+            now = self.clock()
+            rows = con.execute("SELECT ref, block, action, pkg_sha16, chat_id, msg_id FROM nonce WHERE used = 0 AND "
+                               "state = 'issued' AND expires_at <= ?", (now,)).fetchall()
+            for ref, block, action, pkg, chat, mid in rows:
+                cur = con.execute("UPDATE nonce SET used = 1, state = 'expired' WHERE ref = ? AND used = 0", (ref,))
+                if cur.rowcount == 1:
+                    out.append((chat, mid, block, action, pkg, ref[:16]))
+        finally:
+            con.close()
+        for chat, mid, block, action, pkg, r16 in out:
+            try:
+                self.journal("halt", "nonce_expired", block=block, action=action, pkg=pkg, ref16=r16, tg_time=None,
+                             answer=0, reason="ttl_silence")
+            except Exception:  # noqa: BLE001 -- the nonce is closed anyway (fail-closed)
+                pass
+        return [(c, m, b, a) for c, m, b, a, _p, _r in out]
+
+    # ---- conditions (§2, Q1)
+    def _condition(self, con, block: str, action: str, pkg: str) -> str:
+        if action not in LAUNCH_ACTIONS:
+            return "precondition"
+        _p, _w, names = package_sha16(self.root, block)
+        sp = script_path(self.root, block, action)
+        if sp.name not in names or not sp.is_file():
+            return "precondition"
+        need = REQUIRES.get(action)
+        if need and not con.execute("SELECT 1 FROM launch WHERE block = ? AND action = ? AND pkg_sha16 = ? AND "
+                                    "result = 'GREEN'", (block, need, pkg)).fetchone():
+            return "precondition"
+        if action == "PROMOTE" and not self._audit_gate_ok(block):
+            return "precondition"
+        if self.elevated() or needs_uac(sp):
+            return "uac_needed"
+        return ""
+
+    def _audit_gate_ok(self, block: str) -> bool:
+        """AUDIT_GATE_<T>.txt of the audit side with exactly one STAGE_SHA / VERDICT / AUDIT_SHA256 line each (the
+        promote script itself binds it to the audit file and checks CI 3/3, as today: tools/audit_gate.py)."""
+        g = block_dir(self.root, block) / f"AUDIT_GATE_{task_of(block)}.txt"
+        if not g.is_file():
+            return False
+        try:
+            ls = [x.strip() for x in g.read_text(encoding="utf-8-sig").splitlines()]
+        except (OSError, UnicodeDecodeError):
+            return False
+        pats = (r"^STAGE_SHA [0-9a-f]{40}$", r"^VERDICT (PASS|PASS_WITH_GAPS)$", r"^AUDIT_SHA256 [0-9a-f]{64}$")
+        return all(sum(1 for x in ls if re.match(p, x)) == 1 for p in pats)
+
+    # ---- the press (§3)
+    def press(self, data: str, *, user_id, chat_id, chat_type: str, owner_id: Optional[int]) -> Decision:
+        m = CB_RE.match(data or "")
+        if type(owner_id) is not int or type(user_id) is not int or user_id != owner_id or chat_type != "private" \
+                or chat_id != owner_id:
+            ref = nonce_ref(m.group(2))[:16] if m else "-"
+            return Decision(False, "wrong_user", ref16=ref)
+        if not m:                                                # not a nonce of ours (path / extra field / junk)
+            return Decision(False, "nonce_expired", extra={"reason": "callback_malformed"})
+        kind, nonce = m.group(1), m.group(2)
+        ref = nonce_ref(nonce)
+        with self._mutex:
+            con = self._con()
+            try:
+                row = con.execute("SELECT block, action, pkg_sha16, req_sha16, expires_at, chat_id, owner_id, used, "
+                                  "state, boot_id, canon_sha256 FROM nonce WHERE ref = ?", (ref,)).fetchone()
+                if row is None:
+                    return Decision(False, "nonce_expired", ref16=ref[:16], extra={"reason": "nonce_unknown"})
+                block, action, pkg, req16, exp, r_chat, r_owner, used, state, boot, canon = row
+                d = Decision(False, "", block, action, pkg, ref[:16], nonce)
+                if not _canon_ok(action, block, canon):       # shown (hash at issue) != executed (row) -> refuse
+                    con.execute("UPDATE nonce SET used = 1, state = 'refused' WHERE ref = ?", (ref,))
+                    d.code, d.extra = "precondition", {"reason": "canon_mismatch"}
+                    return d
+                if r_owner != user_id or r_chat != chat_id:
+                    d.code = "wrong_user"
+                    return d
+                if used:
+                    d.code = "nonce_used"
+                    return d
+                if boot != self.boot_id or self.clock() >= exp:
+                    d.code = "nonce_expired"
+                    d.extra = {"reason": "other_boot" if boot != self.boot_id else "ttl"}
+                    return d
+                if kind == "kr":
+                    con.execute("UPDATE nonce SET used = 1, state = 'rejected' WHERE ref = ? AND used = 0", (ref,))
+                    d.code = "rejected"
+                    return d
+                if action == "PROMOTE":
+                    if self._word_locked(con):
+                        d.code = "word_locked"
+                        return d
+                    con.execute("UPDATE nonce SET used = 1, state = 'word_wait', word_until = ? WHERE ref = ? AND "
+                                "used = 0", (min(exp, self.clock() + WORD_WAIT_S), ref))
+                    code = self._recheck(con, block, action, pkg, req16)
+                    if code:
+                        con.execute("UPDATE nonce SET state = 'refused' WHERE ref = ?", (ref,))
+                        d.code = code
+                        return d
+                    d.code = "word_needed"
+                    return d
+                return self._take(con, d, ref, req16, "issued")
+            finally:
+                con.close()
+
+    def _take(self, con, d: Decision, ref: str, req16: str, from_state: str) -> Decision:
+        """Checks 5 + 6 in one transaction (lock free -> take it; nonce marked used / word_wait -> pressed), then
+        3 + 4 recomputed under the lock (files may change between card and press). Busy leaves the nonce untouched."""
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            lk = con.execute("SELECT holder, since FROM lock WHERE id = 1").fetchone()
+            if lk is not None and self.clock() - lk[1] < LOCK_STALE_S:
+                con.execute("ROLLBACK")
+                d.code = "busy"
+                return d
+            if from_state == "issued":
+                cur = con.execute("UPDATE nonce SET used = 1, state = 'pressed' WHERE ref = ? AND used = 0", (ref,))
+            else:
+                cur = con.execute("UPDATE nonce SET state = 'pressed' WHERE ref = ? AND state = 'word_wait'", (ref,))
+            if cur.rowcount != 1:
+                con.execute("ROLLBACK")
+                d.code = "nonce_used"
+                return d
+            con.execute("INSERT OR REPLACE INTO lock (id, holder, since) VALUES (1, ?, ?)", (d.ref16, self.clock()))
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+        code = self._recheck(con, d.block, d.action, d.pkg_sha16, req16)
+        if code:
+            self._release(con, d.ref16)
+            con.execute("UPDATE nonce SET state = 'refused' WHERE ref = ?", (ref,))
+            d.code = code
+            return d
+        d.go, d.code = True, "ok"
+        return d
+
+    def _recheck(self, con, block, action, pkg, req16) -> str:
+        now_pkg, _w, _n = package_sha16(self.root, block)
+        if now_pkg != pkg:
+            return "pkg_changed"
+        if req16 == CONSOLE_REQ:                          # console card: no request file, the canonical hash holds
+            return self._condition(con, block, action, pkg)
+        rq = block_dir(self.root, block) / request_name(block, action)
+        try:
+            if sha16_file(rq) != req16:
+                return "pkg_changed"
+        except OSError:
+            return "pkg_changed"
+        return self._condition(con, block, action, pkg)
+
+    def _pressed_canon_ok(self, d: Decision) -> bool:
+        con = self._con()
+        try:
+            r = con.execute("SELECT block, action, canon_sha256, state FROM nonce WHERE substr(ref, 1, 16) = ? AND "
+                            "state = 'pressed'", (d.ref16,)).fetchall()
+        finally:
+            con.close()
+        return len(r) == 1 and r[0][0] == d.block and r[0][1] == d.action and _canon_ok(d.action, d.block, r[0][2])
+
+    def _release(self, con, ref16: str) -> None:
+        con.execute("DELETE FROM lock WHERE id = 1 AND holder = ?", (ref16,))
+
+    def release(self, d: Decision) -> None:
+        con = self._con()
+        try:
+            self._release(con, d.ref16)
+        finally:
+            con.close()
+
+    # ---- the secret word (Q2=[1], PROMOTE only)
+    def _word_locked(self, con) -> bool:
+        r = con.execute("SELECT locked FROM word WHERE id = 1").fetchone()
+        return bool(r and r[0])
+
+    def _word_match(self, word: str) -> bool:
+        try:
+            rec = json.loads(self._word_path().read_text(encoding="ascii"))
+            salt = bytes.fromhex(rec["salt"])
+            want = bytes.fromhex(rec["dk"])
+            got = hashlib.scrypt(word.encode("utf-8"), salt=salt, n=int(rec["n"]), r=int(rec["r"]), p=int(rec["p"]),
+                                 maxmem=SCRYPT_MAXMEM, dklen=len(want))
+        except Exception:  # noqa: BLE001 -- no fingerprint / broken file -> never a match (fail-closed)
+            return False
+        return hmac.compare_digest(got, want)
+
+    def word_configured(self) -> bool:
+        return self._word_path().is_file()
+
+    def word_waiting(self, owner_id: int) -> bool:
+        con = self._con()
+        try:
+            return con.execute("SELECT 1 FROM nonce WHERE state = 'word_wait' AND owner_id = ? AND word_until > ? AND "
+                               "boot_id = ?", (owner_id, self.clock(), self.boot_id)).fetchone() is not None
+        finally:
+            con.close()
+
+    def word_attempt(self, text: str, *, user_id, chat_id, chat_type: str, owner_id: Optional[int]) -> tuple:
+        """A text message of the owner. -> (kind, Decision | None):
+          'pass'         -- not a word attempt: the message goes on as usual (not waiting, not the word);
+          'out_of_turn'  -- the word without a PROMOTE button: deleted, never accepted later;
+          'silent'       -- the word is locked (3 errors): deleted, no reply, nothing launched;
+          'locked_now'   -- this was the 3rd error: deleted, one MIND_ASK notice, then silence;
+          'wrong'        -- deleted, error counted;
+          'go' / 'refused' -- the word was right: Decision of the launch (lock + checks 3-6 again).
+        The word itself is never stored, logged or returned."""
+        if type(owner_id) is not int or user_id != owner_id or chat_type != "private" or chat_id != owner_id:
+            return "pass", None
+        with self._mutex:
+            con = self._con()
+            try:
+                row = con.execute("SELECT ref, block, action, pkg_sha16, req_sha16 FROM nonce WHERE state = 'word_wait' "
+                                  "AND owner_id = ? AND word_until > ? AND boot_id = ? ORDER BY issued_at DESC LIMIT 1",
+                                  (owner_id, self.clock(), self.boot_id)).fetchone()
+                if row is None:
+                    if len(text) <= 128 and self.word_configured() and self._word_match(text):
+                        return ("silent" if self._word_locked(con) else "out_of_turn"), None
+                    return "pass", None
+                if self._word_locked(con):
+                    return "silent", None
+                ok = self._word_match(text)
+                ref, block, action, pkg, req16 = row
+                if not ok:
+                    con.execute("INSERT OR IGNORE INTO word (id, fails, locked, since) VALUES (1, 0, 0, NULL)")
+                    con.execute("UPDATE word SET fails = fails + 1 WHERE id = 1")
+                    fails = con.execute("SELECT fails FROM word WHERE id = 1").fetchone()[0]
+                    if fails >= WORD_MAX_FAILS:
+                        con.execute("UPDATE word SET locked = 1, since = ? WHERE id = 1", (self.clock(),))
+                        con.execute("UPDATE nonce SET state = 'word_locked' WHERE ref = ?", (ref,))
+                        return "locked_now", Decision(False, "precondition", block, action, pkg, ref[:16])
+                    return "wrong", Decision(False, "precondition", block, action, pkg, ref[:16])
+                con.execute("INSERT OR REPLACE INTO word (id, fails, locked, since) VALUES (1, 0, 0, NULL)")
+                d = self._take(con, Decision(False, "", block, action, pkg, ref[:16]), ref, req16, "word_wait")
+                return ("go" if d.go else "refused"), d
+            finally:
+                con.close()
+
+    # ---- the launch (only after a go Decision; the lock is released in finally)
+    def launch(self, d: Decision) -> dict:
+        """Runs exactly the step of the Decision (path built here). -> {result GREEN|RED|REFUSED, code, duration_s}.
+        GREEN only when the exit code is 0 AND the last 'SIGNAL:' line of the output is 'SIGNAL: 1'."""
+        if not d.go or d.code != "ok":
+            return {"result": "REFUSED", "code": d.code if d.code in CODES else "internal", "duration_s": 0}
+        if not self._pressed_canon_ok(d):              # the executed command = the shown one, else nothing runs
+            self.release(d)
+            return {"result": "REFUSED", "code": "precondition", "duration_s": 0}
+        t0 = self.clock()
+        result, code = "RED", "internal"
+        con = self._con()
+        try:
+            cur = con.execute("INSERT INTO launch (ref16, block, action, pkg_sha16, started_at) VALUES (?, ?, ?, ?, ?)",
+                              (d.ref16, d.block, d.action, d.pkg_sha16, t0))
+            lid = cur.lastrowid
+            try:
+                sp = script_path(self.root, d.block, d.action)
+                stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+                log_path = block_dir(self.root, d.block) / f"kpp_{d.action.lower()}_{stamp}.log"
+                try:
+                    rc, out = self.launcher(sp, sp.parent, log_path, LAUNCH_TIMEOUT_S)
+                except OSError as e:
+                    rc, out = None, ""
+                    code = "uac_needed" if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED else "internal"
+                except subprocess.TimeoutExpired:
+                    rc, out, code = None, "", "script_red"
+                if rc is not None:
+                    sig = _SIGNAL_RE.findall(out or "")
+                    if rc == 0 and sig and sig[-1] == "1":
+                        result, code = "GREEN", "ok"
+                    elif _UAC_OUT_RE.search(out or ""):
+                        code = "uac_needed"
+                    else:
+                        code = "script_red"
+            except Exception:  # noqa: BLE001 -- a broken launch is RED internal, never GREEN
+                result, code = "RED", "internal"
+            dur = int(round(self.clock() - t0))
+            con.execute("UPDATE launch SET ended_at = ?, result = ?, code = ? WHERE id = ?",
+                        (self.clock(), result, code, lid))
+            return {"result": result, "code": code, "duration_s": max(0, dur)}
+        finally:
+            try:
+                self._release(con, d.ref16)
+            finally:
+                con.close()
+
+
+def _canon_ok(action: str, block: str, stored: str) -> bool:
+    try:
+        return hmac.compare_digest(canon_sha256(action, block), str(stored or ""))
+    except ValueError:
+        return False
+
+
+# ----------------------------------------------------------------------------------------------- PC steps
+def init_db(db: Path) -> None:
+    """Operator step on the PC (tools/kpp_admin.py init): creates kpp.db. The bot never does this."""
+    db = Path(db)
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db))
+    try:
+        for s in DDL:
+            con.execute(s)
+        con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)", (SCHEMA,))
+        con.commit()
+    finally:
+        con.close()
+
+
+def set_word(word: str, path: Path) -> None:
+    """Fingerprint only: random salt + scrypt (slow) -> JSON outside git. The word is not kept anywhere."""
+    if not isinstance(word, str) or len(word) < 6 or len(word) > 128 or word.startswith("/") or word != word.strip():
+        raise ValueError("word: 6..128 characters, no leading '/', no outer spaces")
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(word.encode("utf-8"), salt=salt, n=SCRYPT["n"], r=SCRYPT["r"], p=SCRYPT["p"],
+                        maxmem=SCRYPT_MAXMEM, dklen=32)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"v": 1, "kdf": "scrypt", "salt": salt.hex(), **SCRYPT, "dk": dk.hex()}),
+                   encoding="ascii")
+    os.replace(tmp, path)
+
+
+def reset_word(db: Path) -> None:
+    con = sqlite3.connect(str(db))
+    try:
+        con.execute("INSERT OR REPLACE INTO word (id, fails, locked, since) VALUES (1, 0, 0, NULL)")
+        con.commit()
+    finally:
+        con.close()

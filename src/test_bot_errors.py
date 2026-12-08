@@ -114,6 +114,7 @@ class TestStatusShowsBreaker:
 
         update = MagicMock()
         update.message.from_user.id = 111
+        update.effective_chat.id, update.effective_chat.type = 111, "private"   # B35 fix: owner's own private chat (owner gate)
         update.message.reply_text = AsyncMock()
         context = MagicMock()
         context.application.bot_data = {

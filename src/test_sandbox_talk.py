@@ -24,6 +24,35 @@ FORBIDDEN = {"router", "tv_commands", "tv_control", "tv_bot_handler", "tv_nav", 
              "host_only", "camera_watcher", "audio_bridge", "registry", "db"}
 
 
+@pytest.fixture(autouse=True)
+def _fix5_no_live_ollama(monkeypatch):
+    """fix5 (selfrun on the PC: a live Ollama on 127.0.0.1:11434): once `bot` is imported, sandbox_talk.MODEL_LOADED is
+    the REAL ollama_probe.model_loaded -- a TOLK turn here would read the machine (Ollama up + no model loaded = the
+    turn ends "model not loaded" instead of reaching the faked model). Here Ollama never answers (= no Ollama, the
+    probe says "unknown" and the turn goes to the test's model); no socket is opened. Tests of the probe itself live
+    in test_b35_daily_report.py with their own fakes."""
+    import ollama_probe
+
+    def down(path, timeout):
+        raise OSError("ollama: isolated by the test module")
+    monkeypatch.setattr(ollama_probe, "_fetch", down)
+
+
+def test_fix5_tolk_module_never_reaches_a_live_ollama(monkeypatch):
+    import socket
+
+    import bot  # noqa: F401 -- wires sandbox_talk.MODEL_LOADED to the real probe, as in the running bot
+    import ollama_probe
+    conns = []
+
+    def spy(self, addr):
+        conns.append(addr)
+        raise ConnectionRefusedError("no network in this test")
+    monkeypatch.setattr(socket.socket, "connect", spy)
+    assert st.MODEL_LOADED is ollama_probe.model_loaded
+    assert st.MODEL_LOADED() is None and conns == []
+
+
 def _mods():
     m = {}
     for d in ("src", "tools", "oko_rag"):
@@ -182,6 +211,7 @@ def _upd(text, uid=555):
     u.message = MagicMock()
     u.message.text = text
     u.message.from_user.id = uid
+    u.effective_chat.id, u.effective_chat.type = uid, "private"   # B35 fix: owner's own private chat (owner gate)
     u.message.reply_text = AsyncMock()
     u.message._sink = None
     return u
@@ -1740,16 +1770,20 @@ def _qrows(items):
     return [{"at": a, "text": t, "user": "u", "intent": i} for a, t, i in items]
 
 
-def test_quote_episode_first_line_and_colour_dispute():
+def test_quote_episode_first_line_and_colour_dispute(monkeypatch):
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(st, "ZONE", ZoneInfo("Europe/Riga"))     # fix2 D-05: fixed zone, independent literal oracle
+    monkeypatch.setattr(st, "PC_ZONE", ZoneInfo("Europe/Riga"))  # fix3 D-16: naive rows = PC local time, PC in Riga
     rows = _qrows([("2026-01-01T08:00:00", "старая тема про бойлер", "other"),
                    ("2026-01-01T09:00:00", "лампы на потолке сделай красными и тв тоже", "action_request"),
                    ("2026-01-01T09:01:00", "нет, синими", "correction"),
                    ("2026-01-01T09:02:00", "давай зелёным", "action_request"),
                    ("2026-01-01T09:03:00", "напомни, что я сказал в начале", "question")])
     q = st.quote_episode(rows, "напомни")
-    assert "(09:00) ты написал дословно: «лампы на потолке сделай красными и тв тоже»" in q
+    # B35-TIME (addendum1 sec 6 p.4): every time stamp carries the zone label
+    assert "(09:00 EET) ты написал дословно: «лампы на потолке сделай красными и тв тоже»" in q
     # B18l L7: история цвета -- только строки запроса действия; поправка без поля colours -- не команда
-    assert "1) 09:00 — красный (" in q and "2) 09:02 — зелёный («давай зелёным»)" in q and "синими" not in q
+    assert "1) 09:00 EET — красный (" in q and "2) 09:02 EET — зелёный («давай зелёным»)" in q and "синими" not in q
     assert "бойлер" not in q
     rows2 = rows[:2] + _qrows([("2026-01-01T09:10:00", "да пофиг", "reset_topic"),
                                ("2026-01-01T09:11:00", "новая тема про контур дома", "other")])
@@ -1933,8 +1967,9 @@ def test_organ_topic_is_answered_by_code_and_rule_noted(tmp_path):
     r3 = asyncio.run(st.answer(s, 1, "поговорим про архитектуру шлюза", llm, journal=j))
     rows = _rows(j)
     assert len(seen) == 1 and "архитектуру шлюза" in seen[0][0]
-    assert r1.startswith(f"{st.MARKER}\n{st.ACCEPTED}\nПравило: синхрон = один общий цвет") and rows[0]["parser_only"]
-    assert rows[0]["rule_noted"] == "синхрон -- это когда у тв и ламп один общий цвет" and rows[1]["rule_noted"] == ""
+    # B35-TALK (addendum1 sec 6 p.2): TOLK is READ-ONLY -- the rule is refused at the object, never "Принято."
+    assert r1.startswith(f"{st.MARKER}\n{st.T_RULES_RO}\n— синхрон = один общий цвет") and rows[0]["parser_only"]
+    assert st.ACCEPTED not in r1 and rows[0]["rule_noted"] == "" and rows[1]["rule_noted"] == ""
     assert r2.startswith(f"{st.MARKER}\n{st.NOT_RECOGNISED}") and rows[2]["parser_only"] is False   # B18m M1 / B18n N1
 
 
@@ -1959,7 +1994,10 @@ def test_quote_triggers_wider(text, ok):
     assert st.is_quote_request(text) is ok
 
 
-def test_quote_colour_history_only_action_rows():
+def test_quote_colour_history_only_action_rows(monkeypatch):
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(st, "ZONE", ZoneInfo("Europe/Riga"))     # fix2 D-05: fixed zone, independent literal oracle
+    monkeypatch.setattr(st, "PC_ZONE", ZoneInfo("Europe/Riga"))  # fix3 D-16: naive rows = PC local time, PC in Riga
     rows = [{"at": "2026-01-01T09:00:00", "user": "u", "intent": "action_request", "text": "лампы синие и в синхрон"},
             {"at": "2026-01-01T09:01:00", "user": "u", "intent": "action_request", "text": "теперь белым",
              "colours": ["белый"]},
@@ -1967,8 +2005,8 @@ def test_quote_colour_history_only_action_rows():
              "text": "синий был потому, что синхрон один"},
             {"at": "2026-01-01T09:03:00", "user": "u", "intent": "action_request", "text": "я так и говорил: синий, потом белый"}]
     q = st.quote_episode(rows, "какой цвет я задал в начале?")
-    assert q.startswith("В начале эпизода (09:00) ты задал цвет «синий»: «лампы синие и в синхрон»")
-    assert "1) 09:00 — синий" in q and "2) 09:01 — белый («теперь белым»)" in q
+    assert q.startswith("В начале эпизода (09:00 EET) ты задал цвет «синий»: «лампы синие и в синхрон»")   # B35-TIME
+    assert "1) 09:00 EET — синий" in q and "2) 09:01 EET — белый («теперь белым»)" in q
     assert "синхрон один" not in q and "потом белый" not in q
     assert st.row_colours(rows[3]) == [] and st.row_colours(rows[2]) == []
 
@@ -2028,9 +2066,9 @@ def test_real_journal_74_81_router(tmp_path):
     assert out[77].startswith(f"{st.MARKER}\n{st.NOT_RECOGNISED}")          # B18m M2: «почему…» -- вопрос, не «Принято.»
     for n in (78, 80, 81):
         assert jr[n]["translation_lines"] == 0 and not st._CMD_TOKEN_RE.findall(out[n].replace(st.MARKER, ""))
-        assert out[n].startswith(f"{st.MARKER}\n{st.ACCEPTED}\nПравило: синхрон")
-        assert jr[n]["rule_noted"] == rows[n - 1]["text"]
-    assert jr[80]["modality_cut"] >= 1 and jr[81]["modality_cut"] >= 5 and out[81].count("Правило:") == 5
+        assert out[n].startswith(f"{st.MARKER}\n{st.T_RULES_RO}\n— синхрон")      # B35-TALK: READ-ONLY refusal
+        assert jr[n]["rule_noted"] == "" and st.ACCEPTED not in out[n]
+    assert jr[80]["modality_cut"] >= 1 and jr[81]["modality_cut"] >= 5 and sum(x.startswith("— ") for x in out[81].splitlines()) == 5
     assert not any(st._BLAME_RE.search(out[n]) for n in out)
 
 
@@ -2279,7 +2317,7 @@ def test_waiter_menu_and_rule(tmp_path):
     out, seen, rows, _s = _sess_run(tmp_path, ["что у тебя под контролем?", "включи что-нибудь", "погромче",
                                                "реестр знать должен ты, весь список мне не нужен, я не помню, что где стоит"])
     assert not seen and out[0] == out[1] == st.MENU and out[2] == "Намерение: громче → Команда: tv:volume_up [LOCKED в ТОЛК]"
-    assert out[3].startswith(f"{st.ACCEPTED}\nПравило:") and "«официант»" in out[3] and rows[3]["rule_noted"]
+    assert out[3].startswith(f"{st.T_RULES_RO}\n— ") and "«официант»" in out[3] and rows[3]["rule_noted"] == ""   # B35-TALK
 
 
 def test_orders_and_exec_reports_are_cut():
@@ -2339,7 +2377,7 @@ def test_real_journal_58_125_router_and_92_125_etalons(tmp_path):
     assert out[117] == st.COLOUR_ASK
     assert out[119].startswith("Ничего не выключалось") and out[120].startswith("Выключать нечего:")
     assert "tv:standby" not in out[120] and "amb:l:off" not in out[120]
-    assert out[121].startswith(f"{st.ACCEPTED}\nПравило: органа или функции нет в реестре")
+    assert out[121].startswith(f"{st.T_RULES_RO}\n— органа или функции нет в реестре")   # B35-TALK: READ-ONLY
     assert out[122] == out[123] == st.MENU and "«официант»" in out[125]
     assert not any(st._ORDER_RE.search(x) for n in range(92, 126) for x in out[n].splitlines())
 
