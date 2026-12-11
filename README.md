@@ -12,25 +12,25 @@
   в `.env` или файлом токенов `data/.smartthings_tokens.json` (путь меняет
   `OKO_ST_TOKENS`), который создаёт `python src/smartthings_oauth.py exchange`.
   Нет ни того, ни другого — наблюдение выключено, запросов в облако нет.
-- `src/robo_cloud_inventory.py` — разовая опись устройств Roborock из аккаунта
+- `src/robo_cloud_inventory.py` — разовый список устройств Roborock из аккаунта
   (только чтение). Бот его не загружает; запускается только вручную:
   `python src/robo_cloud_inventory.py --email <почта>` (нужен `python-roborock`).
-- `src/garmin_sync.py` и `src/garmin_report.py` — суточные метрики Garmin Connect
-  (сон, пульс, HRV, стресс, батарея тела, тренировки) из облака Garmin в локальную
-  SQLite (`data/oko.db`, путь меняет `OKO_GARMIN_DB`) и сводки в Telegram в 08:00
+- `src/garmin_sync.py` и `src/garmin_report.py` — загружают суточные метрики Garmin Connect
+  (сон, пульс, HRV, стресс, Body Battery, тренировки) из облака Garmin в локальную
+  SQLite (`data/oko.db`, путь меняет `OKO_GARMIN_DB`) и отправляют сводки в Telegram в 08:00
   и 21:00. Включается только файлом токенов `data/.garmin_tokens.json` (путь меняет
   `OKO_GARMIN_TOKENS`), который создаёт разовый вход из консоли
   `python src/garmin_sync.py login` (почта и пароль — из `GARMIN_EMAIL` /
   `GARMIN_PASSWORD`, пароль не сохраняется; нужен `garminconnect`). Нет файла
   токенов — сводки не планируются, запросов в облако Garmin нет.
 - `src/smartthings_probe.py` и `src/st_*.py` — ручные пробы облака SmartThings
-  (опись устройств, программы и функции стиральной/сушильной машины Samsung).
+  (список устройств, программы и функции стиральной/сушильной машины Samsung).
   Бот их не загружает; запускаются только вручную из консоли с токеном
   `OKO_SMARTTHINGS_TOKEN` в окружении (`smartthings_probe.py` также читает
   `%LOCALAPPDATA%\oko\smartthings_token.txt`). Часть проб отправляет команды
   машине (`st_mode_walk.py`, `st_full_walk.py`, `st_option_probe.py`,
   `st_power_test.py`, `st_pause_test.py`; `st_name_walk.py` выбирает программу);
-  `st_course_map.py` работает без сети, по сохранённому состоянию.
+  `st_course_map.py` работает без сети — по сохранённому состоянию.
 
 Проект однопользовательский: бот отвечает только ID из `ADMIN_USER_IDS`.
 
@@ -42,9 +42,9 @@
 - **База знаний с ручной модерацией.** Файл в `data/knowledge/` → карантин
   (`staging/`) → кнопки Approve/Reject в Telegram с проверкой хэша → индексация
   в SQLite и ChromaDB. `/discuss <файл>` — разговор по одному документу целиком;
-  ответ целиком проходит того же судью в режиме «только блокировка» (без прохода коррекции).
-  Ответ, который не помещается в окно судьи (в любом режиме), проверяется по кускам с нахлёстом:
-  показывается только при PASS на каждом куске.
+  весь ответ проходит того же судью в режиме «только блокировка» (без прохода коррекции).
+  Ответ, который не помещается в окно судьи (в любом режиме), проверяется по фрагментам
+  с перекрытием: результат показывается только при PASS на каждом фрагменте.
 - **Судья ответов.** Каждый ответ проверяется вторым вызовом той же модели
   (`temperature=0`) по двум правилам из `src/manifesto.py`. FAIL → одна
   попытка коррекции, HALT → блокировка. Нераспознанный вердикт и
@@ -123,7 +123,7 @@ python -m pytest src -q
 подставляет временный `AI_BASE_DIR`, фиктивный токен и пустой список админов.
 `test_enforce_compliance_live.py` и `scripts/` — ручные проверки на живой Ollama.
 
-CI (GitHub Actions, `.github/workflows/pytest.yml`) — три проверки:
+CI (GitHub Actions, `.github/workflows/pytest.yml`) — три джоба:
 
 - `pytest-windows` (windows-latest) и `pytest-linux` (ubuntu-latest), Python 3.12: тот же набор `pytest src`
   плюс `test_data_hygiene.py`, `tools/test_calibrate_sigma.py`, `tools/test_check_sigma_2e.py`. Пропуски

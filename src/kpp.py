@@ -277,6 +277,91 @@ def package_sha16(root: Path, block: str) -> tuple:
     return sha16_bytes(blob), "", names
 
 
+def package_paths(root: Path, block: str) -> list:
+    """B36 P-1: every file the package hash covers (the two lists, the scripts, the FILES entries). Unreadable or
+    malformed lists -> [] (the hash check under the hold refuses such a package anyway)."""
+    d = block_dir(root, block)
+    t = task_of(block)
+    sp, fp = d / f"SCRIPTS_{t}.txt", d / f"FILES_{t}.txt"
+    out = [sp, fp]
+    try:
+        for ln in sp.read_bytes().decode("utf-8-sig").splitlines():
+            parts = ln.split()
+            if len(parts) == 3 and _NAME_RE.match(parts[2]) and not ln.lstrip().startswith("#"):
+                out.append(d / parts[2])
+        for ln in fp.read_bytes().decode("utf-8-sig").splitlines():
+            s = ln.strip()
+            if s.startswith("#BLOCK "):
+                rel = s[len("#BLOCK "):].split("|")[0].strip()
+                if _safe_rel(rel):
+                    out.append(d / rel)
+            elif s and not s.startswith("#"):
+                rel = s.split("|")[0].strip()
+                if _safe_rel(rel):
+                    out.append(d / stage_of(rel))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return out
+
+
+class PackageHold:
+    """B36 P-1 ("closed folder"): the package files stay open with read sharing only from the hash check under the
+    hold until the step has ended, so nothing can write, replace, rename or delete them in between (a swapped file
+    can no longer run after the check). Windows: CreateFileW(GENERIC_READ, FILE_SHARE_READ). Elsewhere (the KPP runs
+    on the Windows PC only; CI on Linux) plain read handles -- the hash is still recomputed at launch."""
+
+    def __init__(self, paths):
+        self.paths = [Path(x) for x in paths]
+        self._h = []
+
+    def __enter__(self):
+        try:
+            for p in self.paths:
+                self._h.append(_open_deny_write(p))
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def close(self) -> None:
+        while self._h:
+            _close_held(self._h.pop())
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+if os.name == "nt":                                    # pragma: no cover -- exercised on the Windows CI job / PC
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                 wintypes.DWORD, wintypes.HANDLE)
+    _k32.CreateFileW.restype = wintypes.HANDLE
+    _k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _INVALID = wintypes.HANDLE(-1).value
+
+    def _open_deny_write(p: Path):
+        # GENERIC_READ, FILE_SHARE_READ only (no write, no delete/rename), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+        h = _k32.CreateFileW(str(p), 0x80000000, 0x00000001, None, 3, 0x80, None)
+        if h is None or h == _INVALID:
+            raise OSError(ctypes.get_last_error(), "package file not held", str(p))
+        return h
+
+    def _close_held(h) -> None:
+        _k32.CloseHandle(h)
+else:
+    def _open_deny_write(p: Path):
+        if not Path(p).is_file():
+            raise FileNotFoundError(str(p))
+        return open(p, "rb")
+
+    def _close_held(h) -> None:
+        h.close()
+
+
 # ----------------------------------------------------------------------------------------------- elevation
 def is_elevated() -> bool:
     """True when THIS process has an admin token (Windows) / is root. A KPP in such a process launches nothing (Q1)."""
@@ -408,7 +493,8 @@ def _default_launcher(script: Path, cwd: Path, log_path: Path, timeout_s: int) -
 class Kpp:
     def __init__(self, *, root: Optional[Path] = None, db: Optional[Path] = None, journal_db: Optional[Path] = None,
                  word_file: Optional[Path] = None, launcher: Optional[Callable] = None,
-                 clock: Callable[[], float] = time.time, elevated: Callable[[], bool] = is_elevated):
+                 clock: Callable[[], float] = time.time, elevated: Callable[[], bool] = is_elevated,
+                 holder: Optional[Callable] = None):
         self.root = Path(root or default_root())
         self.db = Path(db or default_db())
         self.journal_db = Path(journal_db) if journal_db else cs.default_db()
@@ -416,6 +502,7 @@ class Kpp:
         self.launcher = launcher or _default_launcher
         self.clock = clock
         self.elevated = elevated
+        self.holder = holder or (lambda paths: PackageHold(paths))     # B36 P-1
         self.boot_id = secrets.token_hex(8)
         self._mutex = threading.Lock()
         self.available()            # raises KppUnavailable when kpp.db is missing -- the bot keeps the KPP closed
@@ -821,6 +908,16 @@ class Kpp:
             con.close()
         return len(r) == 1 and r[0][0] == d.block and r[0][1] == d.action and _canon_ok(d.action, d.block, r[0][2])
 
+    def _req16(self, ref16: str) -> Optional[str]:
+        """req_sha16 of the pressed nonce (B36 P-1 recheck at launch); None when not exactly one pressed row."""
+        con = self._con()
+        try:
+            r = con.execute("SELECT req_sha16 FROM nonce WHERE substr(ref, 1, 16) = ? AND state = 'pressed'",
+                            (ref16,)).fetchall()
+        finally:
+            con.close()
+        return r[0][0] if len(r) == 1 else None
+
     def _release(self, con, ref16: str) -> None:
         con.execute("DELETE FROM lock WHERE id = 1 AND holder = ?", (ref16,))
 
@@ -918,13 +1015,38 @@ class Kpp:
                 sp = script_path(self.root, d.block, d.action)
                 stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
                 log_path = block_dir(self.root, d.block) / f"kpp_{d.action.lower()}_{stamp}.log"
+                # B36 P-1: hold the package (and its request file) closed for writing, recheck hash / request /
+                # condition UNDER the hold, then run; the hold ends only after the step has ended.
+                held = package_paths(self.root, d.block)
+                pkg_listed = bool(held)
+                req16 = self._req16(d.ref16)
+                if req16 is not None and req16 != CONSOLE_REQ:
+                    held.append(block_dir(self.root, d.block) / request_name(d.block, d.action))
+                hold = None
                 try:
-                    rc, out = self.launcher(sp, sp.parent, log_path, LAUNCH_TIMEOUT_S)
-                except OSError as e:
-                    rc, out = None, ""
-                    code = "uac_needed" if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED else "internal"
-                except subprocess.TimeoutExpired:
-                    rc, out, code = None, "", "script_red"
+                    hold = self.holder(held)
+                    hold.__enter__()
+                except OSError:
+                    hold = None
+                if hold is None or req16 is None or not pkg_listed:
+                    result, code, rc, out = "REFUSED", "pkg_changed", None, ""
+                else:
+                    try:
+                        code = self._recheck(con, d.block, d.action, d.pkg_sha16, req16) or "ok"
+                        if code != "ok":
+                            result, rc, out = "REFUSED", None, ""
+                        else:
+                            code = "internal"
+                            try:
+                                rc, out = self.launcher(sp, sp.parent, log_path, LAUNCH_TIMEOUT_S)
+                            except OSError as e:
+                                rc, out = None, ""
+                                code = ("uac_needed" if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED
+                                        else "internal")
+                            except subprocess.TimeoutExpired:
+                                rc, out, code = None, "", "script_red"
+                    finally:
+                        hold.__exit__(None, None, None)
                 if rc is not None:
                     sig = _SIGNAL_RE.findall(out or "")
                     if rc == 0 and sig and sig[-1] == "1":

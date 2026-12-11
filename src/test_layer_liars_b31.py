@@ -153,6 +153,14 @@ def test_liar_L3_input_blocked(monkeypatch):
 
 # --- L4 исполнитель: ТВ не отвечает (сеть) ----------------------------------------------------------------------
 def _cmd(run, name="liar_cmd", kind="verified"):
+    if kind == "verified":       # B36 fix1 (J1-SIGMA): подделка стоит за модулем со сверкой -- отметка сверки структурно
+        inner = run
+
+        def run(tv):
+            import tv_commands
+            out = inner(tv)
+            tv_commands.check(True)
+            return out
     return SimpleNamespace(kind=kind, name=name, meta={}, needs_confirm=False, run=run)
 
 

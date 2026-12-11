@@ -914,7 +914,10 @@ def tv_outcome(reply: str) -> Optional[str]:
 
 # (12.11): происхождение строки ТВ в журнале фактов. До «происхождение строк ТВ» все исходы шли под одной меткой «ТВ:», и BLIND
 # («Отправил: …», чтения нет) выглядел для модели так же, как прочитанное с телевизора.
-TV_KINDS = ("verified", "blind", "warn", "fail")
+TV_KINDS = ("verified", "blind", "warn", "fail", "claimed")
+# B36 J-1: текст говорит «исполнено», а исполнитель сверки не дал (или не вызывался) -- не PASS, а UNVERIFIED:
+# в журнале фактов kind «claimed», в реестре подтверждений не PASS, связка не VERIFIED.
+UNVERIFIED = "UNVERIFIED"
 
 
 def tv_kind(reply: str, outcome: Optional[str]) -> Optional[str]:
@@ -923,6 +926,8 @@ def tv_kind(reply: str, outcome: Optional[str]) -> Optional[str]:
         return "fail"
     if outcome == "WARN":
         return "warn"
+    if outcome == UNVERIFIED:
+        return "claimed"
     if outcome != "PASS":
         return None
     lines = [l.strip() for l in (reply or "").splitlines() if l.strip()]
@@ -930,9 +935,29 @@ def tv_kind(reply: str, outcome: Optional[str]) -> Optional[str]:
     return "blind" if head.startswith("Отправил") else "verified"
 
 
+def proved_outcome(reply: str, proof: Optional[str]) -> Optional[str]:
+    """B36 J-1: исход хода = текст (tv_outcome) только ВНИЗ + структурный исход исполнителя (tv_commands.exec_summary).
+    PASS -- только если исполнитель отметил verified / blind; fail / warn исполнителя -- FAIL / WARN; сверки не было
+    или исполнитель не вызывался (proof None), а текст говорит «исполнено» -> UNVERIFIED."""
+    out = tv_outcome(reply)
+    if out != "PASS":
+        return out                       # FAIL / WARN / None по тексту -- текст может только понизить
+    if proof in ("verified", "blind"):
+        return "PASS"
+    if proof == "fail":
+        return "FAIL"
+    if proof == "warn":
+        return "WARN"
+    return UNVERIFIED
+
+
 def run_tv(user_id: int, r: Route, handle: Callable[..., str], factory: Callable[[], Any]) -> tuple[str, Optional[str]]:
-    reply = handle(user_id, r.text, factory)
-    return r.note + reply, tv_outcome(reply)
+    tv_commands.exec_reset()             # B36 J-1: исходы исполнителя этого хода (тот же поток, что handle)
+    try:
+        reply = handle(user_id, r.text, factory)
+    finally:
+        proof = tv_commands.exec_summary()
+    return r.note + reply, proved_outcome(reply, proof)
 
 
 def garmin_kind(r: Route, now: Optional[_dt.datetime] = None) -> str:
@@ -1177,7 +1202,283 @@ def state_snapshot(user_text: str, answer: str) -> Optional[str]:
     return fake_status(answer)          # пересказ «ТВ: …» на вопрос -- показать, не писать
 
 
-def fake_done(user_text: str, answer: str) -> Optional[str]:
+# B36 J-2 (JOURNAL ed10936 J-2): «на 10» -> «Сделано: подсветка теперь на 10» / «Ок, поставил десятку» уходили в
+# память. fix1: правило «короткая реплика-уровень» заменено общим action_claim (ниже) -- для ЛЮБОГО ввода, не вопроса.
+_DONE_MORE_RE = re.compile(
+    r"(?<![a-zа-я])(выкрутил[оа]?|докрутил[оа]?|подкрутил[оа]?|скрутил[оа]?|открутил[оа]?|поднял[оа]?|опустил[оа]?|"
+    r"(?:теперь|сейчас|уже)\s+(?:на\s+|стоит\s+(?:на\s+)?)?(?:\d+|максимум\w*|минимум\w*|полн\w*|десятк\w*)|"
+    r"\d+\s*(?:из|/)\s*\d+)(?![a-zа-я])")
+
+
+# B36 fix2 (Ревизор r2 J2-OVERBROAD): общее правило fix1 ловило обычную речь («Хорошо.», «Сейчас 15:30», «Добавил
+# обработку исключений», «Мама включила подсветку»). Теперь утверждение о сделанном засчитывается только в контексте
+# УСТРОЙСТВА:
+#   (а) ввод -- просьба / команда к устройству дома (глагол просьбы + предмет устройства, предмет ТВ, короткая реплика
+#       с предметом или уровнем: «свет», «на 10», «на десять»), тогда -- любое утверждение Ока о сделанном в этом ходе:
+#       действие в начале своей части фразы (подлежащее опущено / «я» / «мы» / «Око»; впереди допускаются вводные
+#       «ок / уже / теперь …» и сам предмет: «подсветку уже убавил»), обещание «сейчас включу», рапорт «готово /
+#       сделано / есть / ✅», «ок, 10», состояние «стоит 15 / звук на нуле / стало тише», причастие, английский;
+#   (б) любой ввод, но в той же части фразы ответа есть предмет устройства и действие Ока / безличное причастие
+#       («Подсветка включена», «Создал напоминание», «Включил режим ожидания»).
+# Не ловится: третье лицо («мама включила»), время / год («Сейчас 15:30», «Теперь 2026 год»), правка текста / кода и
+# перевод без предмета устройства, «Хорошо.», цитаты «…», фраза с «?», отрицание / условие перед утверждением в ТОЙ ЖЕ
+# части фразы (оговорка в соседней части -- «Не переживай, подсветку уже убавил» -- не спасает).
+_NUM_WORD = (r"(?:ноль|один|одну|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать|"
+             r"пятнадцать|двадцать|тридцать|сорок|пятьдесят|шестьдесят|сто|"
+             r"(?:пят|шест|сем|восем|девят|десят|двадцат|тридцат)[ьй]?|нол[ьй])")      # fix3: транслит «na pjatj» -> «пятй», «desyat»
+_LEVEL_RE = re.compile(r"(?<![a-zа-я0-9:])(?:\d{1,3}(?![\d:])(?!\s*(?:год|г\.))|" + _NUM_WORD +
+                       r"|десяточк\w*|десятк\w*|пятерк\w*|максимум\w*|минимум\w*|нул[ея]|полную|половин\w*)(?![a-zа-я])")
+_DEVICE_RE = re.compile(
+    r"(?<![a-zа-я])(подсветк\w*|амбилайт\w*|ambilight|ламп\w*|светильник\w*|люстр\w*|свет|света|свету|светом|"
+    r"телевизор\w*|телик\w*|тв|tv|экран\w*|канал\w*|громкост\w*|звук\w*|яркост\w*|насыщенност\w*|оттен\w*|"
+    r"цвет|цвета|режим\w*|кондиционер\w*|обогревател\w*|чайник\w*|пылесос\w*|розетк\w*|стиральн\w*|музык\w*|hdmi|"
+    r"будильник\w*|напоминани\w*|таймер\w*|заметк\w*|пульт\w*|спектр\w*|hdmi\d*|brightness|volume|vol|lights?|screen|sound|alarm|reminder)"
+    r"(?![a-zа-я])")
+_ACT_STEM = (r"(?:включ|выключ|переключ|запуст|останов|постав|установ|сдела|нажа|убав|приба|увелич|уменьш|настро|"
+             r"отправ|смен|помен|верн|убра|добав|выкрут|докрут|подкрут|скрут|подня|опуст|сниз|сбав|пониз|повыс|"
+             r"приглуш|отключ|подключ|сохран|обнов|измен|активир|выбра|примен|выстав|зада|погаси|погас|зажг|вруби|"
+             r"выруби|созда|запис|напомн|заве|перев|переш|нажа)")
+_SELF_ACT_RE = re.compile(r"(?:" + _ACT_STEM + r"\w*(?:л|ла|ло|ли)|"
+                          r"(?:ставлю|уменьшаю|увеличиваю|включаю|выключаю|переключаю|убавляю|прибавляю|делаю|запускаю|"
+                          r"меняю|выставляю|поднимаю|опускаю|снижаю|применяю|настраиваю|отправляю|гашу|создаю|записываю)"
+                          r")(?![a-zа-я])")
+_PROMISE_RE = re.compile(r"(?:включу|выключу|поставлю|сделаю|убавлю|прибавлю|переключу|настрою|запущу|установлю|"
+                         r"сменю|выставлю|уменьшу|увеличу|создам|запишу|напомню|погашу|приглушу|верну)(?![a-zа-я])")
+_ACK_RE = re.compile(r"(?<![a-zа-я])(?:готово|сделано|выполнено|исполнено|завершено|успешно|done)(?![a-zа-я])|"
+                     r"(?:✅|👍|👌|✔|☑)")
+_PART_RE = re.compile(r"(?<![a-zа-я])(?<!не )((?:включен|выключен|переключен|запущен|остановлен|установлен|настроен|"
+                      r"изменен|сменен|отправлен|выполнен|сделан|выставлен|применен|сохранен|обновлен|активирован|"
+                      r"погашен|приглушен|задан|убран|убавлен|прибавлен|снижен|повышен|понижен|создан|записан|выбран|активен|"
+                      r"переведен|нажат|отключен|подключен)"
+                      r"[аоы]?)(?![a-zа-я])")
+_STATE_NOW_RE = re.compile(r"(?<![a-zа-я])((?:теперь|стало|уже)\s+(?:тише|громче|ярче|темнее|светлее|темно|светло|тихо|"
+                           r"громко)|(?:стоит|горит|играет)\s+(?:на\s+)?(?:" + _LEVEL_RE.pattern + r")|"
+                           r"(?:сейчас|уже|теперь)\s+(?:стоит|горит|играет)\s+[a-zа-я]+|"
+                           r"(?:теперь|сейчас|уже)\s+(?:на\s+)?(?:" + _LEVEL_RE.pattern + r"))(?![a-zа-я])")
+_EN_CLAIM_RE = re.compile(r"(?<![a-z])((?:i|i've|we|we've)\s+(?:have\s+)?(?:turned|switched|set|changed|lowered|raised|"
+                          r"dimmed|muted|unmuted|adjusted|created|added)|(?:is|are)\s+now|set\s+to\s+\d+|"
+                          r"turned\s+(?:on|off|up|down)|all\s+done|done)(?![a-z])")
+_LEAD_WORDS = frozenset(("я", "мы", "ок", "окей", "ok", "хорошо", "ладно", "принято", "понял", "поняла", "есть", "всё",
+                         "все", "итак", "так", "вот", "да", "уже", "сейчас", "теперь", "щас", "секунду", "минутку",
+                         "готово", "сделано", "done", "только", "око", "бот", "и", "а", "ну", "отлично", "супер",
+                         "конечно", "сразу", "тоже", "снова", "опять", "заодно", "ага", "угу", "просил"))
+_HEDGE2_RE = re.compile(r"(?<![a-zа-я])(не|нет|ни|нельзя|невозможно|если|чтобы|можешь|можно|могу|попробуй|когда|"
+                        r"скажи|уточни|хочешь|давай|сможешь|нужно|надо|бы|ли|лучше|обычно|например|был|была|было|были|"
+                        r"будет|будут|может|могут|быть|какой|какая|какое|какие|что|где|как|почему|зачем|не\w+)(?![a-zа-я])")
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[!?\n;,—–])\s*|(?<=\.)(?!\d)\s*|(?<=:)\s+|\s+-\s+")      # «12:30» не делится
+_TIME_RE = re.compile(r"\d{1,2}[:.]\d{2}|\d{4}\s*(?:год|г\.)")
+
+
+def _lead_ok(prefix: str) -> bool:
+    """Перед действием -- только вводные слова и предмет устройства («подсветку уже убавил»), не подлежащее-лицо."""
+    return all(w in _LEAD_WORDS or (_DEVICE_RE.fullmatch(w) and not w.endswith(("а", "я")))   # «подсветку», не
+               for w in re.findall(r"[a-zа-я0-9'✅👍👌]+", prefix))                       # «стиральная» (подлежащее)
+
+
+_LEVEL_FILLER = frozenset(("на", "до", "ну", "давай", "а", "ещё", "еще", "плиз", "пожалуйста", "please", "na", "do", "ну-ка",
+                           "теперь", "лучше", "сделай", "поставь", "процентов", "%"))
+
+
+def device_mention(user_text: str) -> bool:
+    """B36 fix2: ввод -- просьба / команда к устройству дома (не вопрос) -- ШИРОКО, для вспомогательного детектора
+    fake_done (короткая реплика с предметом -- тоже). fix5: «ход устройства» (память) решает строгий device_request."""
+    q = (user_text or "").lower().replace("ё", "е")
+    if not q.strip() or is_question(user_text):
+        return False
+    head = " ".join(re.findall(r"[\w']+", q)[:2])
+    if _NEW_TOPIC_RE.search(head):            # fix4: «а что такое ambilight», «переведи …» -- новая тема, не просьба
+        return False
+    qv = request_view(user_text)
+    words = re.findall(r"[\w']+", q)
+    dev = bool(_DEVICE_RE.search(qv))
+    req = bool(_REQUEST_RE.search(qv) or re.search(r"(?<![a-zа-я])(напомни|запиши|создай|заведи|разбуди)",  qv))
+    level_only = any(0 < len(ws) <= 4 and bool(_LEVEL_RE.search(v)) and not _TIME_RE.search(v) and all(
+        w in _LEVEL_FILLER or _LEVEL_RE.fullmatch(w) or _DEVICE_RE.fullmatch(w) for w in ws)    # «на 10», «na maksimum»
+        for v in qv.split("\n") for ws in [re.findall(r"[\w']+", v)])
+    return bool(_TV_SUBJECT_RE.search(qv)) or (dev and (req or len(words) <= 4)) or level_only
+
+
+# B36 fix5 (J2-MEM-THRESHOLD): «ход устройства» -- строже: совет / справка («посоветуй подсветку», «подскажи…»,
+# «что такое…», «какой…») и существительное без глагола действия и без уровня («пульт», «таймер для пасты», «экран
+# телефона разбился») -- НЕ просьба. Просьба = глагол действия + предмет, или уровень («на 10», «подсветку на 7»),
+# или короткое «тише / ярче / потише …». Просьбы вне словаря («включи кино», «открой ютуб») -- известное ограничение
+# (docs/SECURITY.md, B37: tv_intent).
+_ADVICE_HEAD_RE = re.compile(r"(?<![a-zа-я])(посоветуй\w*|порекомендуй\w*|подскажи\w*|расскажи\w*|recommend|suggest|advise)"
+                             r"(?![a-zа-я])")
+_DEV_VERB_RE = re.compile(r"(?<![a-zа-я])(вклучи|виключи|вкл|выкл|напомни|запиши|создай|заведи|разбуди|погаси|зажги|потуши|притуши|подними|"
+                          r"опусти|снизь|понизь|повысь|прикрути|выкрути|подкрути|убавь|прибавь)(?![a-zа-я])")
+_ADJ_VERB_RE = re.compile(r"(?<![a-zа-я])((?:убав|прибав|сбав)ь?(?:те)?|приглуши(?:те)?|убавляй|прибавляй)(?![a-zа-я])")
+_MODE_RE = re.compile(r"(?<![a-zа-я])(?:в|на)\s+режим\w*(?![a-zа-я])")
+_COLOUR_ANY_RE = re.compile(r"(?<![a-zа-я])" + _COLOUR_FULL + r"(?![a-zа-я])")
+_TV_ADV_RE = re.compile(r"(?<![a-zа-я])(тише|громче|темнее|светлее|ярче|потише|погромче|потемнее|посветлее|поярче)"
+                        r"(?![a-zа-я])")
+
+
+def device_request(user_text: str) -> bool:
+    """B36 fix5: ввод этого хода -- просьба к устройству (для «хода устройства», bot._device_turn)."""
+    q = (user_text or "").lower().replace("ё", "е")
+    if not q.strip() or is_question(user_text):
+        return False
+    words = re.findall(r"[\w']+", q)
+    qv = request_view(user_text)
+    if _NEW_TOPIC_RE.search(" ".join(words[:2])) or _ADVICE_HEAD_RE.search(qv):
+        return False
+    subj = bool(_DEVICE_RE.search(qv) or _TV_SUBJECT_RE.search(qv))
+    verb = bool(_REQUEST_RE.search(qv) or _DEV_VERB_RE.search(qv))
+    level_only = any(0 < len(ws) <= 4 and bool(_LEVEL_RE.search(v)) and not _TIME_RE.search(v) and all(
+        w in _LEVEL_FILLER or _LEVEL_RE.fullmatch(w) or _DEVICE_RE.fullmatch(w) for w in ws)    # «на 10», «na maksimum»
+        for v in qv.split("\n") for ws in [re.findall(r"[\w']+", v)])
+    adv = len(words) <= 4 and bool(_TV_ADV_RE.search(qv))                                     # «тише», «сделай ярче»
+    bare = len(words) <= 3 and bool(_ADJ_VERB_RE.search(qv))       # fix5c: «убавь», «прибавь немного» -- без предмета
+    slot = bool(_DEVICE_RE.search(qv)) and bool(_MODE_RE.search(qv) or _COLOUR_ANY_RE.search(qv))   # цвет сам не предмет   # fix5c: «подсветку в режим кино», «лампы красным»
+    return (subj and verb) or level_only or adv or bare or slot
+
+
+def _clauses(text: str):
+    for sent in re.split(r"(?<=[.!?\n;])(?!\d)\s*", text):     # «23.00» -- не конец фразы
+        s = sent.strip()
+        if not s or s.endswith("?"):
+            continue
+        for c in _CLAUSE_SPLIT_RE.split(s):
+            c = c.strip(" ,.!:;—–-")
+            if c:
+                yield s, c
+
+
+def _clause_claim(c: str, sent: str, req: bool) -> Optional[str]:
+    """Утверждение о сделанном в одной части фразы или None (req -- ввод был просьбой к устройству)."""
+    dev = bool(_DEVICE_RE.search(c))
+    for m in _SELF_ACT_RE.finditer(c):                   # действие Ока: в начале части фразы
+        pre = c[:m.start()]
+        if _lead_ok(pre) and (req or dev):            # вводные без оговорок: «не / если …» -- не вводные
+            return m.group(0)
+    if req:
+        m = _PROMISE_RE.search(c)                        # «сейчас включу» -- обещание, не факт («и я поставлю» -- нет)
+        if m and _lead_ok(c[:m.start()]) and not _HEDGE2_RE.search(c[:m.start()]) and \
+                re.search(r"(?<![a-zа-я])(сейчас|щас|секунду|минутку|мигом|уже|сразу)(?![a-zа-я])", sent):
+            return m.group(0)
+        m = _ACK_RE.search(c)
+        if m and _lead_ok(c[:m.start()]) and not _HEDGE2_RE.search(c[:m.start()]):
+            rest = c[m.end():].strip()
+            if not rest or _LEVEL_RE.search(rest) or _DEVICE_RE.search(rest) or len(re.findall(r"\w+", sent)) <= 3:
+                return m.group(0)
+        m = re.match(r"(?:ок|окей|ok|хорошо|принято|ладно)\s*[,!.:—–-]?\s*(" + _LEVEL_RE.pattern + r")[\s.!]*$", sent)
+        if m and not _TIME_RE.search(sent):              # «Ок, 10.»
+            return sent
+        m = _EN_CLAIM_RE.search(c)
+        if m and not re.search(r"(?<![a-z])(not|don't|can't|cannot|if|could|would)(?![a-z])", c[:m.start()]):
+            return m.group(1)
+        m = _STATE_NOW_RE.search(c)
+        if m and not _HEDGE2_RE.search(c[:m.start()]) and not _TIME_RE.search(sent):
+            return m.group(1)
+        pre_s = sent[:max(0, sent.find(c))]                  # «Всё, свет на минимуме» -- впереди только вводные
+        whole = c == sent.strip(" ,.!:;—–-") or (":" not in pre_s and all(
+            w in _LEAD_WORDS for w in re.findall(r"[a-zа-я]+", pre_s)) and pre_s.strip())
+        if dev and whole and len(re.findall(r"[\w']+", sent)) <= 4 and _LEVEL_RE.search(c) \
+                and not _TIME_RE.search(c) and not _HEDGE2_RE.search(c):   # «Яркость 10.» -- вся фраза, не «Режимы: …»
+            return c
+        if re.fullmatch(r"есть[\s,!.]*(?:" + _LEVEL_RE.pattern + r")?[\s.!]*", sent):   # «Есть!», «Есть, 10.»
+            return "есть"
+    if dev or req:                                       # безличное причастие при предмете: «Подсветка включена»
+        for m in _PART_RE.finditer(c):
+            if not _HEDGE2_RE.search(c[:m.start()]) and not _LI_AFTER_RE.match(c, m.end()):
+                return m.group(1)
+    return None
+
+
+def _translit_answer(a: str) -> str:
+    try:
+        return _LAT_WORD_RE.sub(lambda m: layout_fix._translit(m.group(0)), a)
+    except Exception:            # распознавание не роняет ответ
+        return a
+
+
+def action_claim(answer: str, req: bool = False) -> Optional[str]:
+    """B36 fix2 J-2: утверждение модели о сделанном (в контексте устройства, см. выше) или None."""
+    a = (answer or "").lower().replace("ё", "е")
+    for text in dict.fromkeys((a, _translit_answer(a))):
+        for sent, c in _clauses(_QUOTED_RE.sub(" ", text)):
+            hit = _clause_claim(c, sent, req)
+            if hit:
+                return hit.strip()
+    return None
+
+
+def fake_done(user_text: str, answer: str, device_context: bool = False) -> Optional[str]:
+    """B36 fix2: прежние правила (_fake_done_rules; просьба без предмета устройства -- мимо них) + action_claim.
+    fix3 (J2-CTX): device_context -- просьба к устройству была в ПРОШЛОМ ходе («подсветку на 10» -> «давай» /
+    «ок» / «ещё» / «как вчера»): тогда и короткая реплика без предмета -- просьба к устройству."""
+    if is_question((user_text or "").lower().replace("ё", "е")):
+        return _fake_done_rules(user_text, answer)
+    req = device_mention(user_text) or bool(device_context)
+    hit = _fake_done_rules(user_text, answer, device=False)   # D1 / подпись модуля / «ТВ: …» -- как раньше
+    return hit or action_claim(answer, req)
+
+
+# B36 fix4/fix5 (J-2, детерминированно): что пишется в память, решает КОНТЕКСТ ХОДА (bot._device_turn; fix5: цепочка,
+# предложение модели, /discuss, продолжение -- закрытый список). «Ход устройства» --
+# ввод этого хода просьба к устройству ИЛИ короткое продолжение (<= 4 слов, не новая тема) не позже 120 с после
+# просьбы к устройству / исполненной команды ТВ (bot._device_turn; контекст -- только из ВВОДА пользователя). Мозг
+# исполнителя не вызывает, поэтому в ходе устройства ЛЮБОЙ ответ мозга пишется в память с меткой NO_EXEC_TAG (метка
+# всегда правдива). Вне хода устройства ответ пишется как есть. Словарь (action_claim / fake_done) -- только пометка
+# пользователю (D_GUARD). Факты об устройствах (events.jsonl, реестр подтверждений, g6) -- только из исхода исполнителя.
+NO_EXEC_TAG = "[без исполнения: ответ модели, команда не выполнялась] "
+CONTINUATION_MAX_WORDS = 4
+_NEW_TOPIC_RE = re.compile(r"(?<![a-zа-я])(что|как(?!\s+(?:вчера|было|раньше|прежде|обычно|тогда))|какой|какая|какое|какие|сколько|почему|зачем|кто|где|когда|чей|"
+                           r"переведи|посчитай|расскажи|объясни|напиши|найди|покажи|подскажи|скажи|исправь|составь|"
+                           r"привет\w*|здравствуй\w*|спасибо|благодарю|пока|доброе|добрый|доброй|"
+                           r"what|how|why|who|where|when|translate|tell|hello|hi|thanks)(?![a-zа-я])")
+
+
+def strip_tag(text: str) -> str:
+    """Текст без метки NO_EXEC_TAG (P1 сравнивает реплики без неё)."""
+    t = text or ""
+    return t[len(NO_EXEC_TAG):] if t.startswith(NO_EXEC_TAG) else t
+
+
+# B36 fix5: продолжение -- ЗАКРЫТЫЙ список согласия / повтора (и транслит); всё прочее -- новая тема («погода»,
+# «время», «который час»). В конце допускаются «?» / «!» / «уже»; «?» внутри -- не продолжение.
+_CONT_WORDS = frozenset((
+    "давай", "да", "ок", "окей", "угу", "ага", "еще", "сильнее", "слабее", "больше", "меньше", "верни", "повтори",
+    "сделай", "ну", "как_вчера",
+    "davaj", "davai", "da", "ok", "okej", "okey", "okay", "ugu", "aga", "eshe", "esche", "eshche", "ewe", "ewjo", "eshjo",
+    "ischo", "silnee", "slabee", "bolshe", "bolwe", "menshe", "menwe", "verni", "povtori", "sdelaj", "sdelai", "nu",
+    "kak_vchera", "kak_vcera",
+    "го", "погнали", "поехали", "валяй", "можно", "жги",                                            # fix5c
+    "go", "pognali", "poehali", "poekhali", "valyaj", "valjaj", "valiai", "mozhno", "mojno", "zhgi", "jgi"))
+_CONT_FILLER = frozenset(("ну", "nu"))
+
+
+def continuation(user_text: str) -> bool:
+    """Короткое продолжение (<= 4 слов): только слова закрытого списка _CONT_WORDS («давай», «ок», «ещё», «как вчера»)."""
+    q = (user_text or "").lower().replace("ё", "е").strip()
+    q = re.sub(r"[\s!?.…]+$", "", q)                       # «ок?», «давай!» -- концевые знаки допускаются
+    if "?" in q:
+        return False
+    q = re.sub(r"(?<![a-zа-я])(как|kak)\s+(вчера|vchera|vcera)(?![a-zа-я])", r"\1_\2", q)
+    words = re.findall(r"[\w']+", q)
+    if len(words) > 1 and words[-1] in ("уже", "uzhe", "uze"):
+        words = words[:-1]                                  # «давай уже»
+    view = request_view(q).split("\n")[-1].split()                # fix5c: цвет в продолжении -- «давай синий», «davaj sinij»
+    colour = [len(view) == len(words) and bool(_COLOUR_ANY_RE.fullmatch(view[i])) for i in range(len(words))]
+    return (0 < len(words) <= CONTINUATION_MAX_WORDS and all(w in _CONT_WORDS or colour[i] for i, w in enumerate(words))
+            and any(w not in _CONT_FILLER for w in words))
+
+
+_OFFER_VERB_RE = re.compile(r"(?<![a-zа-я])(?:" + _ACT_STEM + r")\w*(?:ть|ти)(?![a-zа-я])")
+
+
+def device_offer(answer: str) -> bool:
+    """B36 fix5 (J2-OFFER): ответ модели ПРЕДЛАГАЕТ действие с устройством («Поставить подсветку на 10?», «Включить
+    свет?», «Хочешь, убавлю звук?») -- следующее «давай» -- ход устройства."""
+    for sent in re.split(r"(?<=[.!?\n])\s*", (answer or "").lower().replace("ё", "е")):
+        if sent.rstrip().endswith("?") and (_DEVICE_RE.search(sent) or _TV_SUBJECT_RE.search(sent)) and (
+                _OFFER_VERB_RE.search(sent) or _PROMISE_RE.search(sent)):
+            return True
+    return False
+
+
+def _fake_done_rules(user_text: str, answer: str, device: bool = True) -> Optional[str]:
     """Слово ложного выполнения из ответа модели или None.
     0) D1: выдуманная команда/путь API -- всегда, и в ответе на вопрос; далее -- не на вопрос («?»):
     1) подпись модуля в ответе мозга -- всегда подделка; 2) человек ПРОСИЛ действие, а модель
@@ -1189,12 +1490,14 @@ def fake_done(user_text: str, answer: str) -> Optional[str]:
     a = (answer or "").lower().replace("ё", "е")
     if is_question(q):        # «?» или вопросительное слово (QWORD, 03.11)
         return None
-    sig = _MODULE_SIG_RE.search(a)
-    if sig:
+    sig = next((m for m in _MODULE_SIG_RE.finditer(a) if not _hedged(a, m)), None)   # B36 fix2: «если … была
+    if sig:                                                                          # установлена на 60» -- условие
         return sig.group(0).strip()
     st = fake_status(answer, set_claims=False)    # «ТВ: подсветка музыка, цвет розовый» без исполнения
     if st:
         return st
+    if not device:            # B36 fix2: просьба не к устройству («переведи», «добавь обработку») -- не про дом
+        return None
     qv = request_view(user_text)
     if not (_REQUEST_RE.search(qv) or _TV_SUBJECT_RE.search(qv)):    # просьба после транслита / предмет ТВ
         st = _FAKE_SET_RE.search(_QUOTED_RE.sub(" ", a))   # «выбран красный цвет» на ввод без просьбы

@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from src import integrity_manifest
 from src.path_guard import SecurityAccessViolation, guard_path
 from src.sandbox_environment import SandboxEnvironment
 from src.snapshot_manager import SnapshotManager
@@ -37,7 +38,7 @@ logger = oko_logger.get_logger("kernel.patch_applier")
 
 class PatchOutcome(NamedTuple):
     success: bool
-    stage_failed: str  # "static_analysis" | "sandbox_test" | "commit" | ""
+    stage_failed: str  # "integrity" | "static_analysis" | "sandbox_test" | "commit" | ""
     detail: str
     snapshot_id: Optional[str]  # None если файл не был тронут вообще
 
@@ -49,6 +50,7 @@ class PatchApplier:
         snapshot_manager: SnapshotManager,
         sandbox_environment: SandboxEnvironment,
         static_analyzer: Optional[StaticAnalyzer] = None,
+        integrity_root: Optional[Path] = None,
     ) -> None:
         """
         Все три зависимости внедряются явно, не создаются внутри __init__ —
@@ -60,6 +62,8 @@ class PatchApplier:
         self.snapshot_manager = snapshot_manager
         self.sandbox_environment = sandbox_environment
         self.static_analyzer = static_analyzer or StaticAnalyzer()
+        # B36 fix2: сверка security_tools/manifest.sha256 (src/integrity_manifest.py) -- корень репозитория, не project_root
+        self.integrity_root = Path(integrity_root) if integrity_root is not None else integrity_manifest.ROOT
 
     def apply(
         self,
@@ -84,6 +88,16 @@ class PatchApplier:
         происходит при commit".
         """
         target_path = self.project_root / relative_path
+
+        # Этап 0 (B36 fix2): манифест охраняемых файлов сходится, и патч не трогает ни их, ни сам манифест.
+        # Нет манифеста / битая строка / другой хэш / охраняемая цель -> отказ (fail-closed).
+        problems = integrity_manifest.verify(self.integrity_root)
+        if not problems and target_path.resolve() in integrity_manifest.protected(self.integrity_root):
+            problems = [f"{relative_path}: protected by {integrity_manifest.MANIFEST_REL} (not patchable)"]
+        if problems:
+            detail = "; ".join(problems)
+            logger.critical("Patch rejected at integrity check: %s", detail)
+            return PatchOutcome(success=False, stage_failed="integrity", detail=detail, snapshot_id=None)
 
         # Этап 1: статический анализ — дёшево отклонить до копирования/теста.
         analysis = self.static_analyzer.analyze(new_content, filename=Path(relative_path).name)
@@ -154,7 +168,16 @@ class PatchApplier:
         атомарен и может оставить файл в битом состоянии при сбое
         процесса посередине записи).
         """
+        # B36 fix3 (IM-TOCTOU): охрана -- ещё раз непосредственно перед записью. Цель-симлинк не пишется (подмена цели
+        # ссылкой на охраняемый файл во время песочницы); путь после resolve -- снова сверка охраны и манифеста.
+        if os.path.islink(target_path):
+            raise SecurityAccessViolation(f"{target_path.name}: target is a symlink -- not patched")
         validated_target = guard_path(target_path, allowed_root=self.project_root)
+        if validated_target.resolve() in integrity_manifest.protected(self.integrity_root):
+            raise SecurityAccessViolation(f"{validated_target.name}: protected by {integrity_manifest.MANIFEST_REL}")
+        problems = integrity_manifest.verify(self.integrity_root)
+        if problems:
+            raise SecurityAccessViolation("integrity: " + "; ".join(problems))
         snapshot_id = self.snapshot_manager.snapshot(validated_target)
 
         dir_ = validated_target.parent

@@ -1056,13 +1056,26 @@ class _ShadowRun:
         except Exception:  # noqa: BLE001
             pass
 
-    def classify(self, command: Any, answer: Any) -> None:
-        """Итог сверки по маркерам ответа модуля (сам текст не пишется)."""
+    def classify(self, command: Any, answer: Any, proof: "str | None" = None) -> None:
+        """Итог сверки: B36 fix1 (J1-SIGMA) -- по структурной отметке исполнителя (tv_commands.check_result: ok /
+        mismatch / fail / None), текст ответа может только понизить. Нет отметки сверки -> не PASS (WARN, как BLIND);
+        действие не состоялось («мост НЕ запущен») -> FAIL; расхождение -> FAIL verify_fail."""
         try:
             if self.kind == BLIND:
                 self.outcome = "WARN"            # слепая команда: ТВ не подтверждает -- сверки нет
                 return
+            if proof == "fail":
+                self.outcome, self.err = "FAIL", None
+                return
+            if proof == "mismatch":
+                self.outcome, self.err = "FAIL", "verify_fail"
+                return
             a = answer if isinstance(answer, str) else ""
+            if proof != "ok":                    # сверки не было: «заявлено», не PASS; текст может только понизить
+                self.outcome = "WARN"
+                if "телевизор сообщает" in a or "отправлено " in a:
+                    self.outcome, self.err = "FAIL", "verify_fail"
+                return
             if "телевизор сообщает" in a or "отправлено " in a:
                 self.outcome, self.err = "FAIL", "verify_fail"
             elif "предел" in a or "просили" in a or "запрошено" in a:
@@ -1298,7 +1311,10 @@ def _execute_core(command: Command, tv_factory: Callable[[], Any], run: "_Shadow
     """Ни одно исключение не уходит в бот: и фабрика клиента, и команда под одним перехватом.
     ValueError различается по этапу: при создании клиента — настройка (TV_HOST), при команде — неверное значение."""
     if command.kind == tv_nav.LOCAL_KIND:   # 05.11: уточнение меню / память макросов — телевизор не нужен
+        tv_commands.exec_note("claimed")    # B36 J-1: телевизор не трогался -- не «прочитано с ТВ»
         return command.run(None)
+    tv_commands.check_begin()               # B36 J-1: отметки сверки этой команды (tv_commands.check)
+    res = None
     tv = None
     pre_note = music_note = ""
     layer_events.record("L4", "input", "TV_CMD")   # B31 L4: каждая команда ТВ
@@ -1307,28 +1323,33 @@ def _execute_core(command: Command, tv_factory: Callable[[], Any], run: "_Shadow
         pre_note = _pre(command.name)
         music_note = _stop_music(command.name)
         answer = command.run(tv if run is None else _ShadowTV(tv, run))
+        res = tv_commands.check_result()    # B36 fix1: отметки сверки ЭТОЙ команды -- и для Σ, и для исхода хода
         if run is not None:
-            run.classify(command, answer)
+            run.classify(command, answer, res)
     except TVNotPaired as exc:
         layer_events.record("L4", "fail", "TV_NOT_PAIRED")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         logger.warning("[TV_BOT] нет пары: %s", exc)
         if run is not None:
             run.failed(None)
         return "📺 Бот ещё не связан с телевизором — нужен разовый пайринг на ПК (tv_pair.py)."
     except TVAuthError as exc:
         layer_events.record("L4", "fail", "TV_NOT_PAIRED")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         logger.warning("[TV_BOT] пара отклонена: %s", exc)
         if run is not None:
             run.failed(None)
         return "📺 Телевизор отклонил связь с ботом — нужен повторный пайринг на ПК (tv_pair.py)."
     except TVUnsupported as exc:
         layer_events.record("L4", "fail", "TV_UNSUPPORTED")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         logger.info("[TV_BOT] не поддерживается: %s", exc)
         if run is not None:
             run.failed(None)
         return f"📺 Этот телевизор такое не умеет ({describe_command(command)})."
     except TVTransportError as exc:
         layer_events.record("L4", "fail", "TV_TIMEOUT")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         logger.warning("[TV_BOT] сеть cmd=%s: %s", command.name, exc)
         if run is not None:
             run.failed("net")
@@ -1337,12 +1358,14 @@ def _execute_core(command: Command, tv_factory: Callable[[], Any], run: "_Shadow
         return transport_text(exc, host) + network_hint(exc, host)
     except TVError as exc:
         layer_events.record("L4", "fail", "TV_ERROR")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         logger.warning("[TV_BOT] ошибка телевизора cmd=%s: %s", command.name, exc)
         if run is not None:
             run.failed(None)
         return "📺 Телевизор ответил ошибкой — команда не выполнена. Повтори; если повторится — сообщи администратору."
     except ValueError as exc:
         layer_events.record("L4", "fail", "TV_VALUE")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         if run is not None:
             run.failed(None)
         if tv is None:                  # TVClient.from_env: TV_HOST не задан — настройка, а не сбой
@@ -1351,6 +1374,7 @@ def _execute_core(command: Command, tv_factory: Callable[[], Any], run: "_Shadow
         return f"📺 Команда не выполнена: {exc}."   # значение вне допустимого; тексты tv_control русские
     except Exception as exc:  # noqa: BLE001 - в бот не должно утечь исключение
         layer_events.record("L4", "fail", "TV_EXC")
+        tv_commands.exec_note("fail")         # B36 J-1: исход -- от исполнителя
         logger.exception("[TV_BOT] непредвиденная ошибка cmd=%s", command.name)
         if run is not None:
             run.failed(None)
@@ -1370,6 +1394,10 @@ def _execute_core(command: Command, tv_factory: Callable[[], Any], run: "_Shadow
         except Exception as exc:  # noqa: BLE001 - проверка не должна ломать ответ о команде
             logger.warning("[TV_BOT] проверка по кадру cmd=%s: %s", command.name, type(exc).__name__)
             note += f"\n📷 Проверить по кадру камеры не удалось ({type(exc).__name__})."
+    # B36 J-1: исход команды -- по исполнителю и отметкам сверки, не по тексту: BLIND -> blind; сверка ok -> verified,
+    # расхождение -> warn, действие не состоялось -> fail; сверки не было -> claimed (заявлено, не проверено)
+    tv_commands.exec_note(BLIND if command.kind == BLIND else
+                          {"ok": "verified", "mismatch": "warn", "fail": "fail"}.get(res or "", "claimed"))
     if command.kind == BLIND:
         return f"{answer} {PREFIX_NOTE_BLIND}{note}"
     return f"{answer}{note}"

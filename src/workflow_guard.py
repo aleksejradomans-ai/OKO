@@ -487,7 +487,7 @@ def check_structure(text: str, pins: dict) -> list:
         if set(got["keys"]) - JOB_KEYS:
             probs.append(f"{j}: job keys {sorted(set(got['keys']) - JOB_KEYS)} not allowed")
         for k in ("if", "timeout", "needs", "env"):
-            if got[k] != want[k]:
+            if got[k] != want[k] and not (k == "timeout" and got[k] in TIMEOUT_NEXT.get(j, ())):
                 probs.append(f"{j}: job {k} changed: {got[k]!r}")
         if got["env"] and any(ENV_OK.get(k) != v for k, v in got["env"].items()):
             probs.append(f"{j}: env other than {sorted(ENV_OK)}")
@@ -497,7 +497,7 @@ def check_structure(text: str, pins: dict) -> list:
             probs.append(f"{j}: with: / uses: of a step changed")
         else:
             for a, b in zip(got["steps"], want["steps"]):
-                if a[3] != b[3]:
+                if a[3] != b[3] and a[3] not in RUN_SHA_NEXT.get((j, a[0]), ()):
                     probs.append(f"{j}/{a[0]}: run text of a critical step changed")
         for st in (y["jobs"][j] or {}).get("steps") or []:
             if set(st) - STEP_KEYS:
@@ -511,6 +511,22 @@ def render_pins(text: str) -> dict:
 
 
 # generated from the B34 workflow by render_pins (tools: python -c ... render_pins); changes only together with the workflow
+# B36 K-1 (fix1, двухсрезный ввод якоря ключа): шаг CI «code of the published base» проверяет workflow среза PINS
+# ОПУБЛИКОВАННОЙ базы, и такая проблема строкой согласия не снимается. Поэтому срез 1 (B36) workflow НЕ меняет, а только
+# заранее разрешает ЕДИНСТВЕННЫЙ следующий текст шага сторожа -- с `--key-anchor "${{ vars.CONSENT_KEY_FP }}"`
+# (RUN_SHA_NEXT). Срез 2 (после публикации B36) вносит этот текст в workflow + baseline (подписанные строки) и
+# переносит его хэш в PINS, а RUN_SHA_NEXT очищает (тогда старый текст без якоря снова красный).
+RUN_SHA_NEXT = {
+    ("pytest-windows", "test weakening guard (published base)"):
+        frozenset({"da796e26b6e38ebd6239ee96d6110e9119d0f568a204fb03c75829db8edb62be"}),
+    ("pytest-linux", "test weakening guard (published base)"):
+        frozenset({"da796e26b6e38ebd6239ee96d6110e9119d0f568a204fb03c75829db8edb62be"}),
+}
+# B36 CI-1 (audit B35; same two-slice way as K-1): the guard code of the PUBLISHED base judges the workflow and a job
+# timeout problem is no consent key. Slice 1 (B36) leaves the workflow at 30 and pre-accepts ONLY the next value 45 of
+# pytest-windows; slice 2 (after B36 is published) sets 45 in the workflow + baseline (sealed lines), moves 45 into PINS
+# and empties TIMEOUT_NEXT (then 30 is red again).
+TIMEOUT_NEXT = {"pytest-windows": frozenset({"45"})}
 PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
                                                            'if': 'always()',
                                                            'needs': ['pytest-windows', 'pytest-linux'],

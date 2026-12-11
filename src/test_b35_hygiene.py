@@ -28,6 +28,17 @@ import pytest
 import bot
 import sandbox_talk as st
 
+
+@pytest.fixture(autouse=True)
+def _b36_talk_judge_passthrough(monkeypatch):
+    """B36 fix1 (E1-DEFAULT): судья ТОЛК обязателен (нет судьи -> ответ не выдаётся); здесь судья не предмет проверки --
+    пропускающий судья (судья ТОЛК проверяется в src/test_b36_honesty.py)."""
+    import sandbox_talk as _st_b36
+
+    async def _pass(user_text, body):
+        return body, True
+    monkeypatch.setattr(_st_b36, "DEFAULT_JUDGE", _pass)
+
 OWNER = 7700770077          # distinctive digits: must never appear in the log or the reply
 STRANGER = 5500550055
 

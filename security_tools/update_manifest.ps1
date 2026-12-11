@@ -6,20 +6,11 @@
 # knowledge_indexer.py (threading.Lock), process_watchdog.py (resilient
 # main loop), oko_rag/indexer.py (SHA256).
 #
-# ВАЖНО, не проверено на момент написания: пути knowledge_indexer.py,
-# process_watchdog.py и oko_rag/indexer.py указаны здесь ОТНОСИТЕЛЬНО
-# корня репозитория, НЕ src\ — это отражает их фактическое
-# расположение по исходному листингу файлов проекта. Если PatchApplier
-# инициализируется с project_root=<корень>\src\ (см. docstring
-# SandboxEnvironment: "project_root — обычно oko/src/"), эти три файла
-# физически ВНЕ зоны, которую PatchApplier способен патчить — guard_path
-# внутри _commit() отклонит любую попытку записи туда независимо от
-# манифеста. В этом случае их присутствие здесь безвредно, но не даёт
-# реальной защиты ОТ PatchApplier (они и так недостижимы для него) —
-# хотя по-прежнему имеет смысл, если manifest.sha256 используется шире,
-# чем только для контроля PatchApplier (например, как общий integrity-
-# monitor для критичных файлов проекта). Подтверди фактический
-# project_root перед тем, как полагаться на эту защиту как единственную.
+# B36 fix2: манифест сверяет src/integrity_manifest.py — PatchApplier.apply вызывает её перед каждым
+# применением (несовпадение / нет файла / битая строка -> отказ) и не патчит файлы этого списка и сам
+# манифест. Пути — относительно КОРНЯ репозитория (сверка идёт от корня, не от project_root PatchApplier).
+# Под охраной и сам механизм: src\integrity_manifest.py и этот скрипт (B36 fix3, IM-SELF).
+# Пересчитывать после каждой согласованной правки файлов списка; строки: <SHA256> <путь через \>.
 $files = @(
     "src\patch_applier.py",
     "src\static_analyzer.py",
@@ -31,9 +22,11 @@ $files = @(
     "src\test_sandbox_environment.py",
     "src\test_path_guard.py",
     "src\test_snapshot_manager.py",
-    "src\\knowledge_indexer.py",
-    "src\\process_watchdog.py",
-    "oko_rag\indexer.py"
+    "src\knowledge_indexer.py",
+    "src\process_watchdog.py",
+    "oko_rag\indexer.py",
+    "src\integrity_manifest.py",
+    "security_tools\update_manifest.ps1"
 )
 $manifestPath = "security_tools\manifest.sha256"
 

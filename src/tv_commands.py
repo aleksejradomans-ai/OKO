@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from collections.abc import Mapping
@@ -50,6 +51,63 @@ class Command:
     run: Callable[[Any], str]
     needs_confirm: bool = False
     meta: dict[str, Any] = field(default_factory=dict)
+
+
+# --- B36 J-1: структурный исход исполнения (не текст ответа) ----------------------------------------------
+# До B36 исход команды ТВ (PASS / «прочитано с телевизора» / связка VERIFIED) выводился из ПЕРВОГО СЛОВА ответа
+# («Подсветка…» = PASS), поэтому «Подсветка: … НЕ запущена» и чужой цвет шли в журнал как прочитанное с ТВ
+# (JOURNAL ed10936 J-1). Теперь: команда, которая сверила прочитанное с запрошенным, отмечает сверку (check: ok /
+# mismatch / fail); исполнитель (tv_bot_handler._execute_core) по этим отметкам и по исключениям пишет исход
+# одной команды (exec_note: verified / blind / warn / fail / claimed); router.run_tv собирает исходы хода.
+# Нет отметки сверки -> «claimed» (заявлено модулем, не проверено) -- не выше, что бы ни говорил текст.
+# Поток: handle() идёт синхронно в одном потоке (asyncio.to_thread), поэтому -- threading.local.
+EXEC_PROOFS = ("verified", "blind", "warn", "fail", "claimed")
+_PROOF = threading.local()
+
+
+def check(ok: "bool | str") -> None:
+    """Отметка сверки после записи: True -- прочитанное совпало с запрошенным; False -- расхождение / нет данных;
+    "fail" -- действие не состоялось (мост не поднялся)."""
+    v = "fail" if ok == "fail" else ("ok" if ok is True else "mismatch")
+    marks = getattr(_PROOF, "checks", None)
+    if marks is not None:
+        marks.append(v)
+
+
+def check_begin() -> None:
+    _PROOF.checks = []
+
+
+def check_result() -> "str | None":
+    """None -- сверки не было; иначе худшая отметка: fail > mismatch > ok."""
+    marks = getattr(_PROOF, "checks", None) or []
+    _PROOF.checks = None
+    for v in ("fail", "mismatch", "ok"):
+        if v in marks:
+            return v
+    return None
+
+
+def exec_reset() -> None:
+    """Начало хода (router.run_tv): исходов исполнения ещё нет."""
+    _PROOF.execs = []
+
+
+def exec_note(proof: str) -> None:
+    """Исход ОДНОЙ команды от исполнителя (tv_bot_handler._execute_core); вне хода (execs не начат) -- молча."""
+    execs = getattr(_PROOF, "execs", None)
+    if execs is not None:
+        execs.append(proof if proof in EXEC_PROOFS else "claimed")
+
+
+def exec_summary() -> "str | None":
+    """Исход хода: None -- исполнитель не вызывался; иначе худший: fail > warn > claimed > blind > verified."""
+    execs = getattr(_PROOF, "execs", None) or []
+    _PROOF.execs = None
+    for v in ("fail", "warn", "claimed", "blind", "verified"):
+        if v in execs:
+            return v
+    return None
 
 
 class Unknown(Exception):
@@ -427,12 +485,8 @@ def parse(text: str) -> Command:
                 # оставил hue 110/sat 38 — запись цвета вне режима lounge
                 # отдаёт 200 и теряется. Ещё один случай, когда код ответа
                 # ничего не значит; проверяется чтением после установки.
-                run=lambda tv: (tv.set_ambilight_power(True),
-                                tv.set_ambilight_style("FOLLOW_COLOR", "MANUAL_HUE"),
-                                tv.set_lounge_color(hue, 0 if word.startswith("бел") else 255,
-                                                    255 if bri is None else max(0, min(255, bri))),
-                                _settle(),
-                                f"Подсветка: {MODE_PREFIX}{MODE_COLOUR}, цвет {word}, {_lounge(tv)}")[4],
+                # B36 J-1: сверка -- в _amb_colour (прочитанное сравнивается с запрошенным; раньше не сравнивалось).
+                run=lambda tv: _amb_colour(tv, hue, word, bri),
             )
         # 30.10: яркость/насыщенность/«авто» — через меню настроек (menuitems/settings, проверено
         # записью 710: 4->3->4 с чтением). Ответ — значение, прочитанное ПОСЛЕ записи (set_setting_*).
@@ -651,6 +705,7 @@ def _amb_off(tv: Any) -> str:
     tv.set_lounge_color(hue, sat, 0)
     _settle()
     got = (tv.get_lounge_color() or {}).get("color", {}).get("brightness")
+    check(got == 0)                                                  # B36 J-1: сверка -- структурно
     if got != 0:
         return f"Подсветка: запрошено погасить (яркость цвета 0), телевизор сообщает яркость {got}"
     return "Подсветка: выключена (цвет погашен: яркость 0)"
@@ -664,6 +719,8 @@ def _amb_on(tv: Any) -> str:
         tv.set_lounge_color(int(c.get("hue") or 0), int(c.get("saturation") or 255), 255)
     _settle()
     got = (tv.get_lounge_color() or {}).get("color", {})
+    if c.get("brightness") == 0:
+        check(got.get("brightness") == 255)                          # B36 J-1 (иначе -- сверка в _verified)
     if c.get("brightness") == 0 and got.get("brightness") != 255:
         return f"Подсветка: запрошено включить (яркость цвета 255), телевизор сообщает {_lounge(tv)}"
     if c.get("brightness") == 0:
@@ -691,13 +748,15 @@ def _verified(label: str, actual: str, expected: str | None = None) -> str:
     ответу нельзя. Молча печатать прочитанное — та же ложь, что рапорт по
     коду 200.
     """
+    if expected:
+        check(expected in actual)                                    # B36 J-1: сверка -- структурно
     if expected and expected not in actual:
         return f"{label}: запрошено {expected}, телевизор сообщает {actual}"
     return f"{label}: {actual}"
 
 
 def _vol_confirm(tv: Any, sent: int | None, requested: int | None = None,
-                 label: str = "Громкость") -> str:
+                 label: str = "Громкость", muted: bool | None = None) -> str:
     """Подтверждающее чтение громкости ПОСЛЕ паузы, со сверкой.
 
     ЗАЧЕМ ПАУЗА ИМЕННО ЗДЕСЬ. 27.10 в 23:29 замер показал: телевизор
@@ -726,6 +785,11 @@ def _vol_confirm(tv: Any, sent: int | None, requested: int | None = None,
         text += f" (запрошено {requested}, предел контура {sent})"
     if sent is not None and now is not None and int(now) != int(sent):
         text += f" (отправлено {sent}, телевизор сообщает {now})"
+    # B36 J-1: сверка -- структурно: значение прочитано и совпало с отправленным; для mute -- флаг muted
+    mute_bad = muted is not None and bool(v.get("muted")) != bool(muted)
+    if mute_bad:
+        text += f" (запрошено {'без звука' if muted else 'со звуком'}, телевизор сообщает {'без звука' if v.get('muted') else 'со звуком'})"
+    check(now is not None and (sent is None or int(now) == int(sent)) and not mute_bad)
     return text
 
 
@@ -746,11 +810,12 @@ def _vol_step(tv: Any, delta: int) -> str:
 def _mute(tv: Any, muted: bool) -> str:
     """Mute тоже читается после паузы: тот же путь, тот же дефект."""
     tv.set_muted(muted)
-    return _vol_confirm(tv, None, label="Звук выключен" if muted else "Звук включен")
+    return _vol_confirm(tv, None, label="Звук выключен" if muted else "Звук включен", muted=muted)
 
 
 def _vol(tv: Any) -> str:
     v = tv.get_volume() or {}
+    check(v.get("current") is not None)          # B36 J-1: запрос состояния -- прочитано с ТВ (или нет данных)
     s = f"{v.get('current')}/{v.get('max')}"
     return s + (", без звука" if v.get("muted") else "")
 
@@ -784,6 +849,7 @@ def _amb_level(tv: Any, spec: tuple, delta: int | None, absolute: int | None = N
     else:
         want = int(absolute) if absolute is not None else cur + int(delta)
     got = tv.set_setting_value(node, want, lo, hi) if max(lo, min(hi, want)) != cur else cur
+    check(isinstance(got, int) and not isinstance(got, bool))   # B36 J-1: set_setting_value читает после записи
     scale = f"{got} из {hi}" if lo == 0 else f"{got:+d} (от {lo} до +{hi})"
     text = f"Подсветка: {label} {scale}"
     if got == cur and want != cur:
@@ -864,11 +930,13 @@ def _amb_bri(tv: Any, delta: int | None, absolute: int | None = None, halve: boo
     tgt = max(lo, min(hi, want))
     head = f"Подсветка: {MODE_PREFIX}{MODE_COLOUR}, {label}"
     if tgt == cur:
+        check(True)                              # B36 J-1: записи нет, значение прочитано с ТВ
         return f"{head} {cur} из {hi}" + (" — уже предел" if want != cur else (HALVE_FLOOR if halve else ""))
     raw = level_to_lounge(tgt)
     tv.set_lounge_color(c["hue"], c["saturation"], raw)
     _settle()
     g = _lounge_now(tv)
+    check(g is not None and g["brightness"] == raw and (g["hue"], g["saturation"]) == (c["hue"], c["saturation"]))
     if g is None or g["brightness"] != raw:
         seen = "нет данных" if g is None else f"яркость цвета {g['brightness']}"
         return f"Подсветка: запрошено {label} {tgt} из {hi} (яркость цвета {raw}), телевизор сообщает {seen}"
@@ -884,19 +952,53 @@ def _amb_bri(tv: Any, delta: int | None, absolute: int | None = None, halve: boo
 def _amb_bri_get(tv: Any) -> str:
     route = _amb_route(tv)
     if route == "setting":
-        return f"Подсветка: яркость {tv.get_setting_value(BRIGHTNESS[1])} из {BRIGHTNESS[3]}"
+        got = tv.get_setting_value(BRIGHTNESS[1])
+        check(got is not None)                   # B36 J-1: запрос состояния -- прочитано с ТВ
+        return f"Подсветка: яркость {got} из {BRIGHTNESS[3]}"
     if route != "colour":
         raise ValueError("нет данных о режиме подсветки — яркость не прочитана")
     c = _lounge_now(tv)
     if c is None:
         raise ValueError("нет данных о цвете подсветки — яркость не прочитана")
+    check(True)                                  # B36 J-1: запрос состояния -- прочитано с ТВ
     return f"Подсветка: {MODE_PREFIX}{MODE_COLOUR}, яркость {lounge_to_level(c['brightness'])} из {BRIGHTNESS[3]}"
 
 
 def _amb_ai(tv: Any) -> str:
     tv.set_ambilight_power(True)
     tv.set_setting_enum(FOLLOW_VIDEO_NODE, FOLLOW_VIDEO_AI)
+    check(True)                                  # B36 J-1: set_setting_enum читает после записи (иначе TVError)
     return "Подсветка: следует за видео, режим ИИ"
+
+
+COLOUR_TOL = 3   # B36 J-1: допуск сверки hue / sat / bri (шкала 0..255; квантование ТВ -- INFER, живого замера нет)
+
+
+def _diff(key: str, got: int, want: int) -> int:
+    """B36 fix1 (J1-HUE): оттенок -- кольцо 0..255 (красный 0 = 255 по кругу), остальное -- обычная разность."""
+    d = abs(int(got) - int(want))
+    return min(d % 256, 256 - d % 256) if key == "hue" else d
+
+
+def _amb_colour(tv: Any, hue: int, word: str, bri: int | None) -> str:
+    """Цвет подсветки: СНАЧАЛА стиль FOLLOW_COLOR, потом цвет (живой ТВ 27.10: в обратном порядке запись теряется),
+    затем чтение и сверка с запрошенным (B36 J-1: до B36 прочитанное печаталось, но не сравнивалось -- «красная»
+    при hue 110 / sat 38 шла как PASS). Расхождение или нет данных -> «запрошено …, телевизор сообщает …»."""
+    sat = 0 if word.startswith("бел") else 255
+    b = 255 if bri is None else max(0, min(255, bri))
+    tv.set_ambilight_power(True)
+    tv.set_ambilight_style("FOLLOW_COLOR", "MANUAL_HUE")
+    tv.set_lounge_color(hue, sat, b)
+    _settle()
+    g = _lounge_now(tv)
+    want = {"hue": hue, "saturation": sat, "brightness": b}
+    ok = g is not None and all(_diff(k, g[k], v) <= COLOUR_TOL for k, v in want.items()
+                               if not (k == "hue" and sat == 0))       # белый: оттенок не важен
+    check(ok)
+    if not ok:
+        seen = "нет данных" if g is None else f"hue {g['hue']}, sat {g['saturation']}, bri {g['brightness']}"
+        return f"Подсветка: запрошено цвет {word} (hue {hue}, sat {sat}, bri {b}), телевизор сообщает {seen}"
+    return f"Подсветка: {MODE_PREFIX}{MODE_COLOUR}, цвет {word}, {_lounge(tv)}"
 
 
 def _lounge(tv: Any) -> str:

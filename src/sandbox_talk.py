@@ -91,6 +91,7 @@ T_SAVED_NO_MODEL = "записано, модель не загружена"     
 T_NOT_SAVED = "НЕ записано: ошибка журнала"                  # addendum3 sec 1 p.4 (code only, no path)
 T_RELAY = "Записано как данные (ЗАЯВЛЕНО): пересланный / цитируемый блок не исполняется и не разбирается как команда."
 T_RULES_RO = "Правило не записано: журнал правил в ТОЛК только для чтения (READ-ONLY)."
+T_JUDGE_BLOCKED = "Ответ модели не выдан: проверка судьи не пропустила его"   # B36 E-1 (+ код судьи)
 T_REPEAT = "(повтор реплики: ответ тот же, что выше)"        # addendum1 sec 6 p.3: Loop Guard on the deterministic path
 CLAIMED_TAG = "ЗАЯВЛЕНО"
 QUOTE_MAX = 250                                              # addendum1 sec 6 p.3: verbatim quote <= ~250 chars + "..."
@@ -2872,6 +2873,14 @@ def _journal(path: Optional[Path], rec: dict) -> None:
 
 
 LLM = Callable[..., Awaitable[str]]
+# B36 E-1: судья ответа МОДЕЛИ (bot.py передаёт role_guard + governor._judge_block_only, как в обычном режиме):
+# judge(реплика, ответ) -> (текст, ok). ok=False или исключение -> ответ не выдаётся (fail-closed). Корпус уже записан.
+JUDGE = Callable[[str, str], Awaitable[tuple]]
+# B36 fix1 (E1-DEFAULT): судья обязателен. answer() без judge берёт DEFAULT_JUDGE; он None -> ответ модели НЕ выдаётся
+# (новый вызывающий не обойдёт судью молча). Боевой вызов (bot._talk_turn) передаёт судью явно; тесты сюиты, где судья
+# не предмет проверки, подставляют пропускающего судью фикстурой.
+DEFAULT_JUDGE: Optional[JUDGE] = None
+T_NO_JUDGE = "судья не передан"
 
 
 class _Fast(Exception):
@@ -2942,7 +2951,8 @@ def _rules_refused(rules: list) -> tuple:
 
 
 async def answer(state: TalkState, user_id: int, text: str, llm: LLM, journal: Optional[Path] = None,
-                 channel: str = "telegram", kind: str = "text", relayed: bool = False) -> str:
+                 channel: str = "telegram", kind: str = "text", relayed: bool = False,
+                 judge: Optional[JUDGE] = None) -> str:
     """Один ход спарринга: модель через переданный клиент (prompt, timeout, system_prompt, options) -> MARKER + текст.
     B35: the phrase goes to the corpus FIRST (corpus_in, before the parser, Loop Guard and model); relayed / quoted
     data (split_relay, or relayed=True for a Telegram forward / quote) never reaches the parser or the detectors."""
@@ -3119,6 +3129,21 @@ async def answer(state: TalkState, user_id: int, text: str, llm: LLM, journal: O
                 post.append("core_repeat")
         if not body:
             outcome, body = "empty", "Модель вернула пустой ответ."
+        else:                                      # B36 E-1: ответ модели -- через судью, корпус записан ДО него
+            jfn = judge if judge is not None else DEFAULT_JUDGE
+            try:
+                if jfn is None:
+                    raise LookupError(T_NO_JUDGE)  # fix1: нет судьи = не выдавать
+                judged, ok = await jfn(text, body)
+            except Exception as e:  # noqa: BLE001 -- сбой судьи = не выдавать (fail-closed)
+                judged, ok = f"[{type(e).__name__}: {str(e)[:60]}]", False
+            if ok:
+                if judged != body:
+                    post.append("judge_cut")
+                body = judged
+            else:
+                outcome, body = "judge_blocked", f"{T_JUDGE_BLOCKED}: {str(judged or '').strip()[:200]}"
+                post.append("judge_blocked")
     except _Fast:
         body, core = fast, core_of(fast)
     except _Unloaded:                                                       # corpus already written

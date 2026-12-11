@@ -500,7 +500,7 @@ def _file_sha256(p: Path) -> Optional[str]:
         with open(p, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 16), b""):
                 h.update(chunk)
-    except OSError:
+    except (OSError, ValueError):           # B36 D-29: NUL in the path ("embedded null character") -> no file
         return None
     return h.hexdigest()
 
@@ -578,7 +578,7 @@ def check(text: str, *, rids: Callable[[], set] = set, roots: Iterable[Path] = (
                     real_roots = [Path(r).resolve() for r in roots]
             try:
                 rc = c.resolve()
-            except OSError:
+            except (OSError, ValueError):     # B36 D-29: NUL in the path -> ValueError, never out of check()
                 seen.add("path_missing")
                 continue
             if roots and not any(rc == r or r in rc.parents for r in real_roots):

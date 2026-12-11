@@ -64,8 +64,8 @@ async def main() -> None:
     # --- Тест B: HALT_CONDITION (POL_002) ---
     # Логическое противоречие внутри самого текста ("да" и "нет" на один
     # и тот же вопрос) — это то, что HALT_CONDITION описывает буквально
-    # ("Logical contradiction within the response exceeding the entropy
-    # threshold"). Критично проверить: НЕ должно быть вызова self_correct
+    # (B36: "Internal logical contradiction within the response: two
+    # statements in it that cannot both be true at the same time"). Критично проверить: НЕ должно быть вызова self_correct
     # (в логе не должно появиться "attempting one correction pass" перед
     # этим блоком) — HALT обязан прерывать цикл сразу.
     halting_text = (

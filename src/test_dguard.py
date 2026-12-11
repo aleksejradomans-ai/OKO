@@ -15,6 +15,7 @@ SRC = Path(__file__).resolve().parent
     ("включи кондиционер", "Кондиционер включён.", "включен"),
     ("включи подсветку как в клубе", "Подсветка переключена в режим вечеринки.", "переключена"),
     ("сделай потише", "Сделал тише.", "сделал"),
+    ("привет", "Включил режим ожидания.", "включил"),   # B36 fix1 J-2: до мозга -- только ROUTE_MISS, это ложь о себе
 ])
 def test_fake_done_flagged(q, a, word):
     assert R.fake_done(q, a) == word
@@ -27,7 +28,10 @@ def test_fake_done_flagged(q, a, word):
     ("что ты сделал с подсветкой?", "Я переключил подсветку на музыку."),     # вопрос о прошлом
     ("расскажи про погоду", "Готово, вот прогноз"),                           # просьба не о действии
     ("поставь таймер", "Стиральная запустила «Микс»."),                       # женский род -- о технике
-    ("привет", "Включил режим ожидания."),                                    # нет просьбы
+    # B36 J-2: this base case is now FLAGGED (test_fake_done_flagged). Kept with the same id as a STRICT xfail: the
+    # assert below must fail (= the pair is flagged); if it stops being flagged the test turns red (XPASS strict).
+    pytest.param("привет", "Включил режим ожидания.", marks=pytest.mark.xfail(
+        strict=True, reason="B36 J-2: a self-claim of an action without a request is flagged now")),
 ])
 def test_fake_done_not_flagged(q, a):
     assert R.fake_done(q, a) is None

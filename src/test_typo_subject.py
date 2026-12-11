@@ -80,5 +80,5 @@ def test_typo_brain(q):
 
 def test_typo_note_passes_tv_outcome():
     r = R.route("одсветка красная", "одсветка красная", _no_intent)
-    reply, outcome = R.run_tv(1, r, lambda u, t, f: "Подсветка: FIXED_COLOR", None)
+    reply, outcome = R.run_tv(1, r, lambda u, t, f: (R.tv_commands.exec_note("verified"), "Подсветка: FIXED_COLOR")[1], None)   # B36 J-1: исполнитель отметил сверку
     assert reply.startswith("Понял как «") and outcome == "PASS"

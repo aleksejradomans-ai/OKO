@@ -66,7 +66,7 @@ import beacon            # B35 part 7: activity beacon (jobs counter + push); UX
 import daily_report      # B35 part 8: "Отчёт за сутки" (addendum2 R1-R7) + shared misfire helper (Garmin evening)
 import ollama_probe      # B35 part 8: fast /api/ps check (report + TOLK "model not loaded")
 import receipts          # B35 part 6: one receipt builder, B35-TIME, B35-ANTI-ECHO, signed journal lines
-import sandbox_talk      # B18 (18.11): режим ТОЛК -- спарринг без привода, мимо маршрутизатора и судьи
+import sandbox_talk      # B18 (18.11): режим ТОЛК -- спарринг без привода, мимо маршрутизатора (B36 E-1: НЕ мимо судьи)
 sandbox_talk.ZONE = receipts.operator_zone().tz   # B35-TIME: OKO_TZ, else home/road topology, else UTC; never guessed
 sandbox_talk.MODEL_LOADED = ollama_probe.model_loaded   # B35 part 8 (review Q5): TOLK "model not loaded" without 180 s
 import shell_voice       # B18 (18.11): голос окна -- временная запись -> общий STT -> удаление файла
@@ -494,7 +494,7 @@ def _save_exchange(user_id: int, user_text: str, assistant_text: str) -> bool:
 def _save_exchange_core(user_id: int, user_text: str, assistant_text: str) -> bool:
     core = _get_memory()
     sid = core.resolve("telegram", str(user_id))
-    norm = lambda t: " ".join(t.split()).lower()
+    norm = lambda t: " ".join(router.strip_tag(t).split()).lower()   # B36 fix4 (P1-TAG): без метки NO_EXEC_TAG
     a_norm = norm(assistant_text)
     if len(a_norm) >= 40:
         # M7.3: окно P1 — только текущая эпоха. Ответы до /newepoch модель не
@@ -706,6 +706,7 @@ async def process_logic(
 
     input_monitor.record_event(ComplianceEvent.PASS)
     sanitized_input = result.sanitized_text
+    dev_turn = _device_turn(user_id, sanitized_input)   # B36 fix4/fix5 J2-MEM: ход устройства (и отметка цепочки)
 
     # R7=F1 (02.11): /force_brain в игре -- малая модель и короткий промпт: без истории и RAG (факты дома остаются).
     forced = game_mode.brain_mode(config) == game_mode.FORCE
@@ -761,6 +762,7 @@ async def process_logic(
                        raw_response.strip(), user_id)
         return FORCE_FAIL_TEXT
 
+    _device_offer_mark(user_id, raw_response)   # B36 fix5 J2-OFFER: «Поставить подсветку на 10?» -> «давай»
     persisted = None  # P1_NOTE: False -> пометка Оператору; None -> без пометки
     if _is_error_marker(raw_response):
         # Сбой ядра — пользователь увидит маркер, но обмен в историю не
@@ -788,6 +790,8 @@ async def process_logic(
                            user_id, api)
             return _with_notice(D1_NOTE.format(cmd=api), getattr(result, "incidents", None))
         fake = router.fake_done(sanitized_input, raw_response)   # D_GUARD (этап D)
+        if not fake and dev_turn:                     # B36 fix3/fix4 J2-CTX: продолжение просьбы к устройству
+            fake = router.fake_done(sanitized_input, raw_response, device_context=True)
         if fake:
             layer_events.record("L2", "catch", "D_GUARD")
             logger.warning("[HISTORY_SKIPPED] [D_GUARD] fake_done user=%s word=%s — exchange not persisted", user_id, fake)
@@ -818,7 +822,12 @@ async def process_logic(
         elif forced:   # R7: ответ малой модели без истории -- в историю не пишется
             logger.info("[HISTORY_SKIPPED] [GAME_MODE] force user=%s — exchange not persisted", user_id)
         else:
-            persisted = await asyncio.to_thread(_save_exchange, user_id, sanitized_input, raw_response)
+            # B36 fix3 (J-2): ход мозга исполнителя не вызывал -- утверждение о сделанном пишется только с меткой
+            if dev_turn:   # B36 fix4 J2-MEM: ход устройства, исполнителя не было -- ответ мозга в память только с меткой
+                persisted = await asyncio.to_thread(_save_exchange, user_id, sanitized_input,
+                                                    router.NO_EXEC_TAG + raw_response)
+            else:
+                persisted = await asyncio.to_thread(_save_exchange, user_id, sanitized_input, raw_response)
             await asyncio.to_thread(_log_depth, user_id)
     return _with_p1_note(_with_notice(raw_response, getattr(result, "incidents", None)), persisted)
 
@@ -865,6 +874,7 @@ async def process_discuss_logic(
 
     input_monitor.record_event(ComplianceEvent.PASS)
     sanitized_input = result.sanitized_text
+    dev_turn = _device_turn(user_id, sanitized_input)   # B36 fix5 J2-DISCUSS: то же правило, что в обычном режиме
 
     filename = discussion_sessions.get(user_id)
     if filename is None:
@@ -913,8 +923,10 @@ async def process_discuss_logic(
                        user_id, echo.claim, echo.reason)
         return receipts.tag(_with_notice(raw_response, getattr(result, "incidents", None)), echo)
     else:
-        persisted = await asyncio.to_thread(
-            _save_exchange, user_id, f"[/discuss:{filename}] {sanitized_input}", raw_response
+        _device_offer_mark(user_id, raw_response)
+        persisted = await asyncio.to_thread(   # B36 fix5 J2-DISCUSS: ход устройства -- ответ мозга только с меткой
+            _save_exchange, user_id, f"[/discuss:{filename}] {sanitized_input}",
+            (router.NO_EXEC_TAG + raw_response) if dev_turn else raw_response
         )
     return _with_p1_note(_with_notice(raw_response, getattr(result, "incidents", None)), persisted)
 
@@ -967,6 +979,38 @@ _msg_seq: dict = {}
 
 def _msg_tick(user_id: int) -> None:
     _msg_seq[user_id] = _msg_seq.get(user_id, 0) + 1
+
+
+# B36 fix4/fix5 (J2-MEM): «ход устройства» -- детерминированно: этот ввод -- просьба к устройству (router.device_request),
+# ИЛИ продолжение из закрытого списка (router.continuation: «давай», «ок», «ещё», «как вчера») не позже DEVICE_CTX_S после
+# ПОСЛЕДНЕГО хода устройства (fix5 J2-CHAIN: просьба -> «давай» -> «ещё» -- каждый ход), предложения модели действия с
+# устройством (fix5 J2-OFFER: «Поставить подсветку на 10?») или исполненной команды ТВ (CTX_FOLLOW). Ввод не по теме
+# устройства (не просьба и не продолжение) цепочку обрывает. В памяти процесса -- только время, текст не хранится.
+_dev_ctx: dict = {}
+DEVICE_CTX_S = 120.0
+
+
+def _device_turn(user_id: int, text: str) -> bool:
+    now = time.monotonic()
+    if router.device_request(text):
+        turn = True
+    elif router.continuation(text):
+        last = _dev_ctx.get(user_id)
+        c = _tv_ctx.get(user_id)                   # CTX_FOLLOW: исполненная команда ТВ -- тот же срок
+        turn = (last is not None and now - last <= DEVICE_CTX_S) or (bool(c) and now - c[2] <= DEVICE_CTX_S)
+    else:
+        turn = False
+    if turn:
+        _dev_ctx[user_id] = now                    # цепочка: срок -- от последнего хода устройства
+    else:
+        _dev_ctx.pop(user_id, None)
+    return turn
+
+
+def _device_offer_mark(user_id: int, answer) -> None:
+    """J2-OFFER: модель предложила действие с устройством -- продолжение в DEVICE_CTX_S -- ход устройства."""
+    if isinstance(answer, str) and router.device_offer(answer):
+        _dev_ctx[user_id] = time.monotonic()
 
 
 def _tv_ctx_set(user_id: int, subject: Optional[str], phrase: str) -> None:
@@ -1504,8 +1548,21 @@ def _is_relayed(message) -> bool:
             or getattr(message, "is_automatic_forward", None) is True)
 
 
+def _talk_judge(governor: AgentGovernor):
+    """B36 E-1 (AUDITOR_EVOLUTION_CHECK 02.12: через ТОЛК прошёл медицинский совет; README обещает проверку каждого
+    ответа): ответ МОДЕЛИ в ТОЛК проходит те же проверки, что в обычном режиме -- role_guard (метка [PASS], толкование
+    показателей здоровья) и судья governor в режиме «только блокировка» (как /discuss). Не PASS / сбой -> не выдаётся."""
+    async def judge(user_text: str, body: str) -> tuple:
+        b, _ = role_guard.stamp_cut(body)
+        b, _ = role_guard.health_cut(user_text, b)
+        checked = await governor._judge_block_only(b, where="talk")
+        return (b, True) if checked is b else (checked, False)
+    return judge
+
+
 async def _talk_turn(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str) -> None:
-    """Ход ТОЛК: проверка входа (эвристика, не модель) -> sandbox_talk.answer (один вызов модели, мимо судьи).
+    """Ход ТОЛК: проверка входа (эвристика, не модель) -> sandbox_talk.answer (модель; B36 E-1: ответ модели -- через
+    role_guard и судью, _talk_judge; запись корпуса -- ДО модели и судьи).
     B35-TALK-CORPUS: answer() writes the phrase to sessions.jsonl FIRST; a blocked phrase leaves a corpus mark
     without its text (the hygiene filter blocked it), a failed mark is said aloud."""
     dispatcher = context.application.bot_data["dispatcher"]
@@ -1527,7 +1584,8 @@ async def _talk_turn(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id
         return
     extra = {"relayed": True} if _is_relayed(update.message) else {}       # B35-TALK: forward / quote = data
     reply = await sandbox_talk.answer(_talk, user_id, result.sanitized_text, governor._call_llm_with_timeout,
-                                      journal=TALK_JOURNAL, channel=channel, kind=kind, **extra)
+                                      journal=TALK_JOURNAL, channel=channel, kind=kind, judge=_talk_judge(governor),
+                                      **extra)
     await _reply_with_retry(update.message, reply[:MAX_MSG_LEN], user_id)
 
 
@@ -1659,11 +1717,33 @@ def _tv_exit_word(text: str) -> bool:
     return re.sub(r"[^\w\s]", "", (text or "").lower()).strip() in TV_MODE_EXIT
 
 
+class _Proved(str):
+    """B36 J-1: ответ контура ТВ + структурный исход исполнителя этого вызова (tv_commands.exec_summary)."""
+    proof = None
+
+
+def proved(answer: str, proof) -> "_Proved":
+    out = _Proved(answer)
+    out.proof = proof
+    return out
+
+
+def _tv_handle_proved(user_id: int, text: str, factory) -> "_Proved":
+    """B36 J-1: tv_bot_handler.handle в ЭТОМ потоке + исход исполнителя (отметки сверки, исключения), не текст."""
+    tv_bot_handler.tv_commands.exec_reset()
+    try:
+        answer = tv_bot_handler.handle(user_id, text, factory)
+    finally:
+        proof = tv_bot_handler.tv_commands.exec_summary()
+    return proved(answer, proof)
+
+
 def _tv_mode_event(answer: str) -> None:
     """(12.11, «единый журнал первым»): режим /tv пишет исполненное в журнал фактов так же, как
-    обычный (_run_tv_route) -- иначе после работы в /tv факты и «в каком режиме ТВ» устаревают (живой 17:12–17:16)."""
+    обычный (_run_tv_route) -- иначе после работы в /tv факты и «в каком режиме ТВ» устаревают (живой 17:12–17:16).
+    B36 J-1: исход -- router.proved_outcome (PASS только при структурном исходе исполнителя, иначе claimed)."""
     try:
-        outcome = router.tv_outcome(answer)
+        outcome = router.proved_outcome(answer, getattr(answer, "proof", None))
         if outcome:
             _event("tv", answer, router.tv_kind(answer, outcome))
     except Exception as e:                                   # журнал не должен ронять ответ
@@ -1672,7 +1752,7 @@ def _tv_mode_event(answer: str) -> None:
 
 async def _tv_answer(user_id: int, text: str) -> str:
     try:
-        answer = await asyncio.to_thread(tv_bot_handler.handle, user_id, text, tv_bot_handler.make_factory())
+        answer = await asyncio.to_thread(_tv_handle_proved, user_id, text, tv_bot_handler.make_factory())   # B36 J-1
     except Exception:
         logger.exception("[TV] обработчик упал")
         return "Сбой контура управления телевизором, подробности в журнале."
@@ -1868,7 +1948,7 @@ async def handle_tv(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     try:
         answer = await asyncio.to_thread(
-            tv_bot_handler.handle,
+            _tv_handle_proved,                               # B36 J-1: + структурный исход исполнителя
             user_id,
             payload,
             tv_bot_handler.make_factory(),

@@ -70,7 +70,7 @@ def test_tv_mode_event_written_on_executed(monkeypatch):
     monkeypatch.setattr(bot, "_event", lambda src, text, kind=None: got.append((src, text, kind)))
     ok = "Подсветка: режим один цвет (статичный), цвет желтая, hue 40, sat 255, bri 255"
     monkeypatch.setattr(R, "tv_outcome", lambda a: "PASS" if a == ok else None)
-    bot._tv_mode_event(ok)
+    bot._tv_mode_event(bot.proved(ok, "verified"))      # B36 J-1: исход исполнителя -- структурно, не текст
     bot._tv_mode_event("Не выполнено: не понял.")
     assert len(got) == 1 and got[0][0] == "tv" and got[0][1] == ok
     assert got[0][2] == R.tv_kind(ok, "PASS")

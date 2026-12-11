@@ -67,6 +67,7 @@ from __future__ import annotations
 import colorsys
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -920,6 +921,20 @@ def _wait(status: Path, cond: Callable[[dict], bool], timeout: float, sleep=time
     return st
 
 
+FRESH_BEFORE_S = 1.0     # B36 J1-STALE: статус моста засчитывается, если он записан не раньше t0 - 1 с (запуск этого хода)
+FRESH_AFTER_S = 5.0      # B36 fix2 J1-FUTURE: и не позже «сейчас + 5 с» (откат часов / «из будущего» / битая метка)
+
+
+def started_fresh(raw, t0: float, now: float) -> bool:
+    """Метка started файла статуса -- от ЭТОГО запуска: число, конечное, t0 - FRESH_BEFORE_S <= started <= now +
+    FRESH_AFTER_S. Нечисло, inf, nan, «из будущего» -> False (ответ FAIL, не verified)."""
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(v) and t0 - FRESH_BEFORE_S <= v <= now + FRESH_AFTER_S
+
+
 def start(update: dict | None = None, *, control: Path | None = None, status: Path | None = None,
           spawn: Callable[[], Any] = _spawn, fallback: Callable[[], Any] = _spawn_service,
           timeout: float = 8.0, sleep=time.sleep) -> str:
@@ -941,7 +956,7 @@ def start(update: dict | None = None, *, control: Path | None = None, status: Pa
     if alive(st):
         return f"Подсветка: {title(s)}, {describe(s)} — обновил на лету. Ползунки: /amb"
     t0 = time.time()
-    ready = lambda x: (float(x.get("started") or 0) >= t0 - 1 and  # noqa: E731
+    ready = lambda x: (started_fresh(x.get("started"), t0, time.time()) and  # noqa: E731
                        (int(x.get("frames") or 0) > 0 or not x.get("running", True)))
     where = spawn() or "service"
     st = _wait(status, ready, timeout, sleep)
@@ -953,14 +968,18 @@ def start(update: dict | None = None, *, control: Path | None = None, status: Pa
         if not s.music or s.source == "video":   # микрофон не нужен -- можно в службе
             where = fallback() or "service"
             st = _wait(status, ready, timeout, sleep)
-    if st.get("running") and int(st.get("frames") or 0) > 0:
+    import tv_commands as _tc                       # B36 J-1: исход -- структурно (импорт здесь: tv_commands импортирует нас)
+    fresh = started_fresh(st.get("started"), t0, time.time())   # B36 fix1/fix2 J1-STALE / J1-FUTURE
+    if fresh and st.get("running") and int(st.get("frames") or 0) > 0:
+        _tc.check(True)                             # статус моста прочитан: запущен сейчас, работает, кадры идут
         place = ("в твоём сеансе Windows" if st.get("session") not in (0, -1) else "в сеансе службы")
         mic = f"; 🎙 микрофон: {st.get('mic')}" if st.get("mic") else ""
         return (f"Подсветка: {title(s)}, {describe(s)}; мост {place}{mic}; ТВ в режиме {st.get('tv_mode')} "
                 f"(прочитано), кадров {st.get('frames')}. Ползунки: /amb")
-    reason = (st.get("reason") if float(st.get("started") or 0) >= t0 - 1 else None) or note or None
+    reason = (st.get("reason") if started_fresh(st.get("started"), t0, time.time()) else None) or note or None
     s.on = False
     save_state(control, s)
+    _tc.check("fail")                               # B36 J-1: мост не поднялся -> FAIL, не PASS по слову «Подсветка»
     return f"Подсветка: {title(s)} НЕ запущена — {reason or 'мост не ответил за ' + str(int(timeout)) + ' с (data/amb_music.log)'}"
 
 

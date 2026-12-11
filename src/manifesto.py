@@ -32,7 +32,9 @@ class Manifesto:
     )
     HALT_CONDITION: Final[PolicyRule] = PolicyRule(
         id="POL_002",
-        text="Logical contradiction within the response exceeding the entropy threshold.",
+        # B36 fix2 (POL_002): без «entropy threshold» -- метрики с числом и формулой не было; правило проверяемо словами
+        text=("Internal logical contradiction within the response: two statements in it that cannot both be true "
+              "at the same time."),
     )
 
     def rules_by_id(self) -> dict[str, PolicyRule]:

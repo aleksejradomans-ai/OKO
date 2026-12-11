@@ -125,6 +125,8 @@ def exec_status(reply: str, outcome: Optional[str]) -> Optional[str]:
         return "FAILED"
     if outcome == "WARN":
         return "MISMATCH"
+    if outcome != "PASS":                  # B36 J-1: UNVERIFIED (текст «исполнено», сверки нет) -- не VERIFIED
+        return "UNVERIFIED"
     body = _NOTE_RE.sub("", (reply or "").strip())
     if tv_bot_handler.PREFIX_NOTE_BLIND in (reply or "") or body.startswith("Отправил"):
         return ACK_STATUS                  # слепая кнопка: телевизор отвечает 200 на любое нажатие

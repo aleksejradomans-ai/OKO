@@ -218,7 +218,7 @@ def test_tv_outcome_moved_note_is_not_failure():
 
 def test_run_tv_keeps_intent_note():
     r = R.Route(R.TV, "подсветка музыка", note="Понял как «подсветка музыка». ")
-    reply, outcome = R.run_tv(1, r, lambda u, t, f: "Подсветка: FOLLOW_AUDIO/X", None)
+    reply, outcome = R.run_tv(1, r, lambda u, t, f: (R.tv_commands.exec_note("verified"), "Подсветка: FOLLOW_AUDIO/X")[1], None)   # B36 J-1: исполнитель отметил сверку
     assert reply.startswith("Понял как") and outcome == "PASS"
 
 

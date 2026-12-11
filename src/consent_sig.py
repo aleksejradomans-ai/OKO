@@ -210,6 +210,39 @@ def parse_pub(lines: Iterable[str]) -> tuple:
     return (keys[0] if len(keys) == 1 and not errs else None), errs
 
 
+# B36 K-1 (audit B34b): the key above lives in the checked snapshot itself, so a snapshot (or a whole repository copy)
+# with a foreign key and lines sealed by that key verified. The anchor is OUTSIDE the snapshot: the GitHub Actions
+# repository variable CONSENT_KEY_FP = sha256 hex (64) of the 32 raw bytes of the public key, set by the owner in the
+# repository settings. CI passes it to tools/weakening_guard.py --key-anchor; empty / malformed / no key / another
+# key -> red (fail-closed). B36 fix1: the anchor checks BOTH the base key and the snapshot key, so a key rotation
+# (base = old key, snapshot = new key) is red for any one value of the variable -- rotation is an owner procedure
+# outside this check (REPORT_b36, ASK), not "change the variable". CI wiring: two slices (src/workflow_guard.py
+# RUN_SHA_NEXT): B36 ships the code and pre-accepts the step text; the next slice passes --key-anchor in the workflow.
+ANCHOR_VAR = "CONSENT_KEY_FP"
+
+
+def key_fp(pub: bytes) -> str:
+    """Anchor fingerprint of a public key: sha256 hex of its 32 raw bytes (not the 16-hex journal fingerprint)."""
+    return hashlib.sha256(pub).hexdigest()
+
+
+def anchor_problems(anchor, keys: dict) -> list:
+    """anchor: value of CONSENT_KEY_FP (str | None); keys: {label: 32-byte key | None}. -> [problem] (empty = anchored).
+    Fail-closed: no / empty / malformed anchor, a missing key or a key with another fingerprint is a problem."""
+    a = (anchor or "").strip()
+    if not a:
+        return [f"anchor_empty ({ANCHOR_VAR} not set)"]
+    if not _HEX64.match(a):
+        return [f"anchor_format ({ANCHOR_VAR} must be 64 lower-case hex)"]
+    probs = []
+    for label, k in sorted(keys.items()):
+        if k is None:
+            probs.append(f"{label}:no_key")
+        elif key_fp(k) != a:
+            probs.append(f"{label}:fp_mismatch:{key_fp(k)[:16]}")
+    return probs
+
+
 def payload(block: str, issued_at: str, key: str, v: tuple, version: str) -> bytes:
     """The signed message of one allow line: block + issued_at + line hash + journal entry + file version."""
     return f"oko-consent-v2|{block}|{issued_at}|{question_sha16(key, v)}|{v[3]}|{version}".encode("utf-8")

@@ -17,6 +17,17 @@ import sandbox_talk as st
 import shell_channel
 import shell_voice as sv
 
+
+@pytest.fixture(autouse=True)
+def _b36_talk_judge_passthrough(monkeypatch):
+    """B36 fix1 (E1-DEFAULT): судья ТОЛК обязателен (нет судьи -> ответ не выдаётся); здесь судья не предмет проверки --
+    пропускающий судья (судья ТОЛК проверяется в src/test_b36_honesty.py)."""
+    import sandbox_talk as _st_b36
+
+    async def _pass(user_text, body):
+        return body, True
+    monkeypatch.setattr(_st_b36, "DEFAULT_JUDGE", _pass)
+
 ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN = {"router", "tv_commands", "tv_control", "tv_bot_handler", "tv_nav", "tv_intent", "menu_syntax", "amb_music",
              "bind_layer", "rating_log", "secrets_paths", "net_gateway", "net_fetch", "device_watch", "garmin_sync",
@@ -238,7 +249,7 @@ def talkbot(monkeypatch):
         monkeypatch.setattr(bot, name, boom)
     seen = []
 
-    async def fake_answer(state, uid, text, llm, journal=None, channel="telegram", kind="text"):
+    async def fake_answer(state, uid, text, llm, journal=None, channel="telegram", kind="text", judge=None):   # B36 E-1
         seen.append((uid, text, channel, kind))
         return f"{st.MARKER}\nответ"
     monkeypatch.setattr(bot.sandbox_talk, "answer", fake_answer)

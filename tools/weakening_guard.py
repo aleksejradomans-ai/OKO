@@ -170,6 +170,18 @@ def signature_problems(repo: Path, b: str, h: str, hall: dict, now=None) -> tupl
     return usable, ba, bad, len(delta), src
 
 
+def anchor_problems(repo: Path, b: str, h: str, anchor) -> list:
+    """B36 K-1: the key that checks the seals (base key; bootstrap: snapshot key) AND the key of the snapshot must have
+    the fingerprint of the anchor kept OUTSIDE the snapshot (CI: repository variable CONSENT_KEY_FP). -> [problem]."""
+    keys = {}
+    for label, rev in (("base_key", b), ("head_key", h)):
+        txt = read_text_at(repo, rev, sg.PUB_FILE)
+        if txt is None and label == "base_key":
+            continue                                      # bootstrap: no base key -> the head key checks (anchored)
+        keys[label] = sg.parse_pub(txt.splitlines())[0] if txt is not None else None
+    return sg.anchor_problems(anchor, keys)
+
+
 def workflow_problems(repo: Path, h: str, hall: dict) -> list:
     """B34 A4: whole-workflow sha256 baseline + semantic checks of the head revision."""
     files = wfg.workflow_files(hall, lambda blob: _git(repo, "cat-file", "blob", blob))
@@ -201,6 +213,8 @@ def main(argv=None) -> int:
     ap.add_argument("--guarded-allow", default=".github/guarded_change_allow.txt")
     ap.add_argument("--collect", action="store_true", help="B33 v2 C4: compare the collected node IDs (pytest --collect-only)")
     ap.add_argument("--now", default="", help="B34: checker clock YYYY-MM-DDTHH:MM:SSZ (tests only; CI uses its own clock)")
+    ap.add_argument("--key-anchor", default=None, help="B36 K-1: sha256 hex of the consent public key, from OUTSIDE the "
+                    "snapshot (CI: ${{ vars.CONSENT_KEY_FP }}); given but empty / other key -> red")
     a = ap.parse_args(argv)
     repo = Path(a.repo)
     if a.base == "auto":                                  # B33 v2 C3: база = опубликованный коммит
@@ -250,6 +264,14 @@ def main(argv=None) -> int:
     for k, why in sig_bad:
         _say(f"WEAKENING red consent_sig:{k} {why}")
     _say(f"CONSENT_SIG delta_lines={sig_n} usable={len(allow)} bad={len(sig_bad)} key={sig_src}")
+    if a.key_anchor is None:
+        anc_bad = []
+        _say("CONSENT_KEY_ANCHOR not_requested (CI passes --key-anchor from the repository variable)")
+    else:
+        anc_bad = anchor_problems(repo, b, h, a.key_anchor)                                  # B36 K-1
+        for x in anc_bad:
+            _say(f"WEAKENING red consent_key_anchor:{x}")
+        _say(f"CONSENT_KEY_ANCHOR {'ok' if not anc_bad else 'red'} problems={len(anc_bad)}")
     wf_bad = workflow_problems(repo, h, hall)                                                 # B34 A4
     for x in wf_bad:
         _say(f"WEAKENING red workflow:{x}")
@@ -260,7 +282,7 @@ def main(argv=None) -> int:
         _say(f"WEAKENING allowed {k} | {allow[k][0]} | {allow[k][1]} | {allow[k][2]} | {allow[k][3]}")
     for k in j["unused_allow"]:
         _say(f"WEAKENING unused {k}")
-    red_n = len(j["red"]) + len(sig_bad) + len(wf_bad)       # stale lines are already in j["red"]
+    red_n = len(j["red"]) + len(sig_bad) + len(wf_bad) + len(anc_bad)   # stale lines are already in j["red"]
     _say(f"WEAKENING_SUMMARY base={b[:12]} head={h[:12]} test_files={len(base)}/{len(head)} findings={len(found)} "
           f"red={red_n} allowed={len(j['allowed'])} guarded={len(guarded)}")
     return 0 if red_n == 0 else 1
