@@ -520,7 +520,10 @@ RUN_SHA_NEXT = {}
 # B36 CI-1 (audit B35; same two-slice way as K-1). Slice 1 (B36) pre-accepted only pytest-windows 45; B37 = slice 2:
 # the workflow is at 45, 45 is in PINS, TIMEOUT_NEXT is empty (30 and every other value are red again). The next change
 # of a job timeout needs a new slice 1 (a value in TIMEOUT_NEXT published first).
-TIMEOUT_NEXT = {}
+# B38 CI-1L slice 1 (audit B37 look-ahead: pytest-linux 24:51 of 30 on a78ba8f): the workflow is NOT changed (linux
+# stays 30, pinned); exactly one next value is pre-accepted -- pytest-linux 45. Slice 2 (next block) puts 45 into the
+# workflow + baseline + PINS and empties TIMEOUT_NEXT again. Every other value / job stays red.
+TIMEOUT_NEXT = {"pytest-linux": ("45",)}
 PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
                                                            'if': 'always()',
                                                            'needs': ['pytest-windows', 'pytest-linux'],

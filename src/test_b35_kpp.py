@@ -235,7 +235,9 @@ def test_b35_control_selfrun_card_press_launch_green(env):
     context = ctx(env)
     q = bot_press(env, c, context)
     assert [p.name for p in env.launcher.calls] == ["selfrun_b35.cmd"]
-    assert env.launcher.calls[0] == env.root / "b35" / "selfrun_b35.cmd"
+    # B38 P-1c: the step runs from the run copy of the checked bytes (bot run folder), never from the block folder
+    assert env.launcher.calls[0].parent.parent == env.db.parent / "kpp_run"
+    assert env.launcher.calls[0].parent != env.root / "b35"
     assert q.markup_edits == 1 and q.texts and q.texts[0].startswith("принято · 2026-11-27 01:00:05 UTC")
     r = receipts(context)
     assert len(r) == 1 and "итог GREEN · код ok" in r[0] and c.pkg_sha16 in r[0]

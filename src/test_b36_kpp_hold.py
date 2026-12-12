@@ -155,7 +155,9 @@ def test_b36_p1_file_deleted_after_press_is_refused(env):
 def test_b36_p1_control_clean_package_still_green(env):
     k, d = _pressed(env)
     assert k.launch(d)["result"] == "GREEN"
-    assert env.launcher.calls == [env.root / "b35" / "selfrun_b35.cmd"]
+    # B38 P-1c: exactly one launch of selfrun_b35.cmd, from the run copy (bot run folder), not from the block folder
+    assert [p.name for p in env.launcher.calls] == ["selfrun_b35.cmd"]
+    assert env.launcher.calls[0].parent.parent == env.db.parent / "kpp_run"
 
 
 def test_b36_p1_package_paths_bad_lists_give_nothing(tmp_path):

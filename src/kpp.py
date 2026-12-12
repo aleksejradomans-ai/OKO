@@ -283,11 +283,16 @@ def package_sha16(root: Path, block: str) -> tuple:
 
 
 # B37 P-1a (audit B36): the hash covered only the listed files, so an unlisted .ps1 that a listed .cmd calls, or a
-# powershell.cmd dropped next to it, ran with a GREEN receipt for "the same" package. Closed perimeter: every file of
-# the block folder (whole subtree) with an executable / loadable extension must be one of the listed package files;
-# any link / junction inside the folder is foreign as well. Data files (reports, logs, flags, REQUEST, AUDIT_GATE)
-# are not executable and stay allowed. Checked by package_sha16 -> at the card, at the press and again UNDER the hold
-# in launch() (_recheck) -> code pkg_changed.
+# powershell.cmd dropped next to it, ran with a GREEN receipt for "the same" package. B37 closed the perimeter with a
+# list of executable extensions; B38 P-1b (audit B37, MEDIUM): that list was a BLACK list -- a .pyd / .so (Python
+# extension module next to a listed .py: `import json` taken from the block folder), .psc1, .cdxml, .xaml, .sct, .wsc,
+# .inf, .ocx ... passed. B38: WHITE list. Every regular file of the block folder (whole subtree) is either one of the
+# listed package files or an inert data file -- its last extension is one of DATA_EXT (reports, logs, flags, the request,
+# the audit gate). Anything else -- any other extension, no extension at all, any link / junction -- is foreign ->
+# pkg_changed. Checked by package_sha16 (card, press, again UNDER the hold in launch()) and, B38 P-1c, once more after
+# the step on the block folder and on the run copy.
+DATA_EXT = frozenset({".txt", ".log", ".json", ".jsonl", ".md", ".csv", ".flag", ".xml"})
+# kept for reference / older callers: the B37 black list is no longer used by foreign_exec
 EXEC_EXT = frozenset({".ps1", ".psm1", ".psd1", ".ps1xml", ".cmd", ".bat", ".com", ".exe", ".dll", ".scr", ".pif",
                       ".msi", ".msc", ".msp", ".lnk", ".url", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
                       ".cpl", ".reg", ".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pth", ".jar"})
@@ -298,9 +303,31 @@ def _key(p: Path) -> str:
     return s.casefold() if os.name == "nt" else s
 
 
+def is_data_name(name: str) -> bool:
+    """B38 P-1b: an inert data file by name -- last extension in DATA_EXT (case-insensitive) and a non-empty stem."""
+    n = str(name)
+    suf = Path(n).suffix.casefold()
+    return bool(suf) and suf in DATA_EXT and len(n) > len(suf) and not n.endswith((" ", "."))
+
+
+def _is_junction(e) -> bool:
+    """os.DirEntry.is_junction exists from Python 3.12; on an older Windows Python a reparse point is checked through
+    the stat attributes (FILE_ATTRIBUTE_REPARSE_POINT = 0x400). B38 LOW-6: no silent False on Windows."""
+    f = getattr(e, "is_junction", None)
+    if f is not None:
+        return bool(f())
+    if os.name == "nt":                                # pragma: no cover -- Python < 3.12 on Windows only
+        try:
+            return bool(getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400)
+        except OSError:
+            return True
+    return False
+
+
 def foreign_exec(d: Path, listed) -> list:
-    """-> sorted relative names of foreign executables / links in block folder d (empty = closed perimeter).
-    Unreadable folder -> ['<unreadable>'] (fail-closed)."""
+    """-> sorted relative names of foreign files / links in block folder d (empty = closed perimeter). Foreign = not
+    listed and not an inert data file (B38 white list), or any link / junction. Unreadable folder -> ['<unreadable>']
+    (fail-closed)."""
     ok = {_key(Path(x)) for x in listed}
     bad, stack = [], [Path(d)]
     try:
@@ -309,12 +336,11 @@ def foreign_exec(d: Path, listed) -> list:
             with os.scandir(cur) as it:
                 for e in it:
                     p = Path(e.path)
-                    junction = getattr(e, "is_junction", lambda: False)()
-                    if e.is_symlink() or junction:
+                    if e.is_symlink() or _is_junction(e):
                         bad.append(p)
                     elif e.is_dir(follow_symlinks=False):
                         stack.append(p)
-                    elif p.suffix.casefold() in EXEC_EXT and _key(p) not in ok:
+                    elif _key(p) not in ok and not (e.is_file(follow_symlinks=False) and is_data_name(e.name)):
                         bad.append(p)
     except OSError:
         return ["<unreadable>"]
@@ -346,6 +372,119 @@ def package_paths(root: Path, block: str) -> list:
     except (OSError, UnicodeDecodeError):
         return []
     return out
+
+
+def package_files(root: Path, block: str) -> Optional[dict]:
+    """B38 P-1c: every file of the package with its sha16 -> {relative path in the block folder (posix): sha16}: the two
+    lists (their own sha16), the scripts, the #BLOCK files and the staged FILES entries. Malformed / unreadable -> None.
+    Used to build the run copy (only these bytes are executable there) and to re-hash them after the step."""
+    d = block_dir(root, block)
+    t = task_of(block)
+    sp, fp = d / f"SCRIPTS_{t}.txt", d / f"FILES_{t}.txt"
+    out = {}
+    try:
+        out[sp.name] = sha16_file(sp)
+        out[fp.name] = sha16_file(fp)
+        for ln in sp.read_bytes().decode("utf-8-sig").splitlines():
+            if not ln.strip() or ln.lstrip().startswith("#"):
+                continue
+            parts = ln.split()
+            if len(parts) != 3 or not _SHA16_RE.match(parts[0]) or not _NAME_RE.match(parts[2]):
+                return None
+            out[parts[2]] = parts[0]
+        for ln in fp.read_bytes().decode("utf-8-sig").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            if s.startswith("#BLOCK "):
+                q = [x.strip() for x in s[len("#BLOCK "):].split("|")]
+                if len(q) != 2 or not _safe_rel(q[0]) or not _SHA16_RE.match(q[1]):
+                    return None
+                out[q[0]] = q[1]
+            elif s.startswith("#"):
+                continue
+            else:
+                q = [x.strip() for x in s.split("|")]
+                if len(q) != 3 or not _safe_rel(q[0]) or not _SHA16_RE.match(q[1]):
+                    return None
+                out[stage_of(q[0])] = q[1]
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return out
+
+
+def _data_files(d: Path, skip: set) -> dict:
+    """{relative posix path: sha16} of the inert data files under d (links / foreign files are not touched here)."""
+    out, stack = {}, [Path(d)]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for e in it:
+                if e.is_symlink() or _is_junction(e):
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(Path(e.path))
+                elif e.is_file(follow_symlinks=False) and is_data_name(e.name):
+                    rel = os.path.relpath(e.path, str(d)).replace(os.sep, "/")
+                    if _key(Path(rel)) not in skip:
+                        out[rel] = sha16_file(Path(e.path))
+    return out
+
+
+def make_run_copy(block_d: Path, files: dict, base: Path) -> Optional[tuple]:
+    """B38 P-1c: a fresh folder under base with ONLY the listed package bytes (re-hashed after the copy) plus copies of
+    the inert data files (reports a step may read). -> (run folder, {data rel: sha16}) | None (copy differs / error;
+    the folder is removed)."""
+    import shutil
+    import tempfile
+    base = Path(base)
+    base.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(prefix="run_", dir=str(base)))
+    try:
+        for rel, want in files.items():
+            dst = run / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(block_d) / rel, dst)
+            if sha16_file(dst) != want:
+                raise OSError("copy differs")
+        data = _data_files(block_d, {_key(Path(r)) for r in files})
+        for rel in data:
+            dst = run / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(block_d) / rel, dst)
+        return run, data
+    except OSError:
+        shutil.rmtree(run, ignore_errors=True)
+        return None
+
+
+def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_live) -> str:
+    """B38 P-1c: the perimeter once more AFTER the step. Copies back the new / changed inert data files of the run
+    copy (reports), then -> '' or 'pkg_changed' when: a foreign file / link appeared in the run copy, a listed file of
+    the run copy changed or vanished, or a foreign file / link appeared in the block folder during the step."""
+    import shutil
+    bad = ""
+    skip = {_key(Path(r)) for r in files}
+    try:
+        now = _data_files(run, skip)
+        for rel, h in now.items():
+            if data_before.get(rel) != h:
+                dst = Path(block_d) / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(run / rel, dst)
+    except OSError:
+        bad = "pkg_changed"
+    if foreign_exec(run, [run / r for r in files]):
+        bad = "pkg_changed"
+    for rel, want in files.items():
+        try:
+            if sha16_file(run / rel) != want:
+                bad = "pkg_changed"
+        except OSError:
+            bad = "pkg_changed"
+    if foreign_exec(block_d, listed_live):
+        bad = "pkg_changed"
+    return bad
 
 
 class PackageHold:
@@ -549,9 +688,10 @@ class Kpp:
     def __init__(self, *, root: Optional[Path] = None, db: Optional[Path] = None, journal_db: Optional[Path] = None,
                  word_file: Optional[Path] = None, launcher: Optional[Callable] = None,
                  clock: Callable[[], float] = time.time, elevated: Callable[[], bool] = is_elevated,
-                 holder: Optional[Callable] = None):
+                 holder: Optional[Callable] = None, run_base: Optional[Path] = None):
         self.root = Path(root or default_root())
         self.db = Path(db or default_db())
+        self.run_base = Path(run_base) if run_base else self.db.parent / "kpp_run"     # B38 P-1c: run copies
         self.journal_db = Path(journal_db) if journal_db else cs.default_db()
         self.word_file = Path(word_file) if word_file else None
         self.launcher = launcher or _default_launcher
@@ -1077,7 +1217,7 @@ class Kpp:
                 req16 = self._req16(d.ref16)
                 if req16 is not None and req16 != CONSOLE_REQ:
                     held.append(block_dir(self.root, d.block) / request_name(d.block, d.action))
-                hold = None
+                hold, post = None, ""
                 try:
                     hold = self.holder(held)
                     hold.__enter__()
@@ -1091,25 +1231,41 @@ class Kpp:
                         if code != "ok":
                             result, rc, out = "REFUSED", None, ""
                         else:
-                            code = "internal"
-                            try:
-                                rc, out = self.launcher(sp, sp.parent, log_path, LAUNCH_TIMEOUT_S)
-                            except OSError as e:
-                                rc, out = None, ""
-                                code = ("uac_needed" if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED
-                                        else "internal")
-                            except subprocess.TimeoutExpired:
-                                rc, out, code = None, "", "script_red"
+                            # B38 P-1c (audit B37): the step runs from a COPY of the checked bytes in a run folder of
+                            # the bot, not from the block folder that stays open while the step runs (up to 3 h)
+                            files = package_files(self.root, d.block)
+                            made = make_run_copy(sp.parent, files, self.run_base) if files else None
+                            if made is None:
+                                result, code, rc, out = "REFUSED", "pkg_changed", None, ""
+                            else:
+                                run_dir, data_before = made
+                                code = "internal"
+                                try:
+                                    rc, out = self.launcher(run_dir / sp.name, run_dir, log_path, LAUNCH_TIMEOUT_S)
+                                except OSError as e:
+                                    rc, out = None, ""
+                                    code = ("uac_needed" if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED
+                                            else "internal")
+                                except subprocess.TimeoutExpired:
+                                    rc, out, code = None, "", "script_red"
+                                finally:
+                                    post = after_step(sp.parent, run_dir, files, data_before, held)
+                                    import shutil
+                                    shutil.rmtree(run_dir, ignore_errors=True)
                     finally:
                         hold.__exit__(None, None, None)
                 if rc is not None:
                     sig = _SIGNAL_RE.findall(out or "")
-                    if rc == 0 and sig and sig[-1] == "1":
+                    if post:
+                        result, code = "RED", post           # B38 P-1c: GREEN only for an unchanged perimeter
+                    elif rc == 0 and sig and sig[-1] == "1":
                         result, code = "GREEN", "ok"
                     elif _UAC_OUT_RE.search(out or ""):
                         code = "uac_needed"
                     else:
                         code = "script_red"
+                elif post:
+                    result, code = "RED", post
             except Exception:  # noqa: BLE001 -- a broken launch is RED internal, never GREEN
                 result, code = "RED", "internal"
             dur = int(round(self.clock() - t0))

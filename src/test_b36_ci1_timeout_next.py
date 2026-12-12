@@ -45,12 +45,14 @@ def test_b36_ci1_other_windows_timeouts_stay_red(value):
 
 
 def test_b36_ci1_linux_45_stays_red():
-    assert any("pytest-linux: job timeout changed" in p for p in _probs(_with_timeout("pytest-linux", "45")))
+    """B38 CI-1L slice 1: pytest-linux 45 is the ONE pre-accepted next value (test_b38_ci1l_timeout_next.py); every
+    other linux value stays red -- 46 is checked here in place of 45."""
+    assert any("pytest-linux: job timeout changed" in p for p in _probs(_with_timeout("pytest-linux", "46")))
 
 
 def test_b36_ci1_next_is_exactly_one_value_for_one_job():
-    """B37 slice 2: the pre-accepted value is spent -- nothing is pre-accepted any more."""
-    assert wg.TIMEOUT_NEXT == {}
+    """B37 slice 2 spent the windows value; B38 CI-1L slice 1 pre-accepts exactly one value for one job: linux 45."""
+    assert wg.TIMEOUT_NEXT == {"pytest-linux": ("45",)}
 
 
 def test_b37_ci1_slice2_workflow_is_at_45_and_30_is_red_again():

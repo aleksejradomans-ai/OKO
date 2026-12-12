@@ -27,6 +27,76 @@ def _pub_of(secret_path: Path) -> Optional[bytes]:
     return sg.public_key(sec) if sec else None
 
 
+# B38 (PLAN priority 1, Operator 12.12): ONE answer signs the whole block. `/consent all` shows a card -- block, number
+# of lines, the short list and the manifest code; `/consent all <manifest16> 1` signs exactly that set. The manifest is
+# the sha16 of every open (not yet sealed) question line of ONE block: code, key, reason, day, version. Any change of a
+# single line, an added or removed line, a second block, a manifest of an earlier set -> nothing is signed (fail-closed).
+# Each line still gets its own live journal entry and its own Ed25519 seal (src/consent_handler.answer_live), so CI and
+# the guard check exactly what they checked before; a repeated answer finds no open lines (sealed ones are skipped).
+BATCH_TAG = "oko-consent-batch-v1"
+
+
+def sealed_keys(pending_dir: Path, block: str) -> set:
+    """{(key, version)} already sealed in the pending file of the block (outside git)."""
+    from consent_handler import pending_path
+    out = set()
+    try:
+        for ln in pending_path(pending_dir, block).read_text(encoding="utf-8").splitlines():
+            parts = [x.strip() for x in ln.split("|")]
+            if len(parts) == 5 and parts[1] == block:
+                out.add((parts[0], parts[3]))
+    except OSError:
+        pass
+    return out
+
+
+def open_batch(qs: dict, pending_dir: Path) -> tuple:
+    """-> (block | None, [(code, key, reason, day, version)] sorted by code, manifest16 | None, problem).
+    problem: '' | 'none' (nothing open) | 'blocks' (open lines of more than one block)."""
+    rows = {}
+    for code, (block, key, reason, day, version) in qs.items():
+        if (key, version) not in sealed_keys(pending_dir, block):
+            rows.setdefault(block, []).append((code, key, reason, day, version))
+    if not rows:
+        return None, [], None, "none"
+    if len(rows) != 1:
+        return None, [], None, "blocks"
+    block, items = next(iter(rows.items()))
+    items.sort()
+    text = BATCH_TAG + "|" + block + "\n" + "\n".join("|".join(x) for x in items)
+    return block, items, sg.sha16(text.encode("utf-8")), ""
+
+
+def _batch(a: list, *, qs: dict, pub: bytes, fp: str, secret_path: Path, db: Path, pending_dir: Path) -> str:
+    block, items, m16, problem = open_batch(qs, pending_dir)
+    if problem == "none":
+        return "Открытых строк согласия нет: подписывать нечего."
+    if problem == "blocks":
+        return "Открыты строки разных блоков: пакетная подпись только для одного блока. Ничего не подписано."
+    if len(a) == 1:
+        short = "\n".join(f"· {c}: {k.split(':', 1)[-1].split('::')[0]}" for c, k, _r, _d, _v in items)
+        return (f"Блок {block}: {len(items)} строк согласия, пакет {m16}.\n{short}\n"
+                f"Подписать весь пакет одним ответом: /consent all {m16} 1 (или 0 -- отказ по всем строкам).")
+    if len(a) != 3 or a[2] not in ("0", "1"):
+        return "Формат: /consent all <код пакета> 1|0"
+    if a[1] != m16:
+        return f"Код пакета не совпадает с открытыми строками (сейчас {m16}): состав изменился. Ничего не подписано."
+    if a[2] == "1" and not key_confirmed(db, pub):
+        return f"Сначала подтвердите отпечаток ключа: /consent key (ключ {fp} не подтверждён). Ничего не подписано."
+    secret = load_secret(secret_path)
+    done = []
+    for code, key, reason, day, version in items:
+        try:
+            answer_live(secret=secret, db=db, pending_dir=pending_dir, key=key, reason=reason, day=day, code=code,
+                        block=block, answer=int(a[2]), version=version)
+        except Exception as e:  # noqa: BLE001 -- stop at the first failure and say exactly how far it went
+            return (f"Пакет {m16}: сбой на строке {code} ({type(e).__name__}); подписано {len(done)} из {len(items)}: "
+                    f"{', '.join(done) or 'ничего'}. Остальное не подписано.")
+        done.append(code)
+    verb = "подписан целиком" if a[2] == "1" else "отклонён целиком (записаны отказы)"
+    return f"Пакет {m16} блока {block}: {verb}, строк {len(done)}."
+
+
 def telegram_command(args: list, *, is_host: bool, channel: str, secret_path: Path, db: Path, pending_dir: Path,
                      questions_dir: Path) -> str:
     """Host-only `/consent` (Telegram only). Forms:
@@ -35,6 +105,8 @@ def telegram_command(args: list, *, is_host: bool, channel: str, secret_path: Pa
       /consent key <fp16> 1         -> confirm the fingerprint (journal entry, live)
       /consent <code>               -> the exact line that would be sealed
       /consent <code> 1|0           -> live answer: journal entry; for 1 a seal (only with a confirmed key)
+      /consent all                  -> B38: card of the whole block (number of lines, list, manifest code)
+      /consent all <manifest16> 1|0 -> B38: one answer for every open line of the block (fail-closed on any change)
     The reply is the Operator's text (Russian); machine codes stay ASCII."""
     if not is_host:
         return "Команда согласий доступна только хозяину."
@@ -63,6 +135,8 @@ def telegram_command(args: list, *, is_host: bool, channel: str, secret_path: Pa
                 "question_sha16": sg.sha16(pub.hex().encode("ascii")), "question_code": KEY_FP_CODE,
                 "task": blocks[-1], "origin": "live"}, db, now=now)
         return f"Ключ {fp}: {'подтверждён' if a[2] == '1' else 'отклонён'} (запись журнала)."
+    if a[0] == "all":
+        return _batch(a, qs=qs, pub=pub, fp=fp, secret_path=secret_path, db=db, pending_dir=pending_dir)
     code = a[0]
     if code not in qs:
         return f"Вопроса с кодом {code} нет."
