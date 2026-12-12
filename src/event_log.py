@@ -189,6 +189,22 @@ def line(rec: dict) -> str:
     return f"[{when}] {label}: {_clean(rec.get('text', ''), FACT_TEXT)}"
 
 
+# B37 G-1 (audit B36, MEDIUM): health numbers (sleep, pulse, HRV, Body Battery) of the Garmin summaries are NOT model
+# context. The summary itself still goes to the owner in Telegram and stays in events.jsonl; the facts block only says
+# THAT a summary was sent and when -- no text of the record, no kind note (a forged src=garmin line gets no words in).
+HEALTH_SRC = frozenset({"garmin"})
+HEALTH_FACT = "сводка здоровья отправлена владельцу (показатели в контекст не передаются)"
+
+
+def fact_line(rec: dict) -> str:
+    """line() for the facts block: a health source keeps only its time and label."""
+    if rec.get("src") in HEALTH_SRC:
+        t = _ts(rec)
+        when = t.strftime("%d.%m %H:%M") if t else "?"
+        return f"[{when}] {LABELS.get(rec.get('src'), rec.get('src'))}: {HEALTH_FACT}"
+    return line(rec)
+
+
 def facts_block(device_state: str = "", now: Optional[_dt.datetime] = None, n: int = 50,
                 within_s: float = 86400.0) -> str:
     """Блок для контекста мозга. Пусто, если нет ни состояния техники, ни событий за сутки.
@@ -207,5 +223,5 @@ def facts_block(device_state: str = "", now: Optional[_dt.datetime] = None, n: i
         lines.append("Техника сейчас: " + device_state)
     if ev:
         lines.append("Последние события — как было тогда, не обязательно сейчас (новые снизу):")
-        lines += [line(r) for r in ev]
+        lines += [fact_line(r) for r in ev]
     return "\n".join(lines)

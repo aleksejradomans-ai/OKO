@@ -273,8 +273,52 @@ def package_sha16(root: Path, block: str) -> tuple:
         return None, "read_error", set()
     if not names:
         return None, "scripts_empty", set()
+    listed = {sp, fp}
+    for kind, rel, _s in entries:
+        listed.add(d / rel if kind in ("S", "B") else d / stage_of(rel))
+    if foreign_exec(d, listed):                            # B37 P-1a: closed perimeter of the block folder
+        return None, "foreign_exec", set()
     blob = cs.canonical({"scripts": sha16_bytes(sb), "files": sha16_bytes(fb), "entries": sorted(entries)})
     return sha16_bytes(blob), "", names
+
+
+# B37 P-1a (audit B36): the hash covered only the listed files, so an unlisted .ps1 that a listed .cmd calls, or a
+# powershell.cmd dropped next to it, ran with a GREEN receipt for "the same" package. Closed perimeter: every file of
+# the block folder (whole subtree) with an executable / loadable extension must be one of the listed package files;
+# any link / junction inside the folder is foreign as well. Data files (reports, logs, flags, REQUEST, AUDIT_GATE)
+# are not executable and stay allowed. Checked by package_sha16 -> at the card, at the press and again UNDER the hold
+# in launch() (_recheck) -> code pkg_changed.
+EXEC_EXT = frozenset({".ps1", ".psm1", ".psd1", ".ps1xml", ".cmd", ".bat", ".com", ".exe", ".dll", ".scr", ".pif",
+                      ".msi", ".msc", ".msp", ".lnk", ".url", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
+                      ".cpl", ".reg", ".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pth", ".jar"})
+
+
+def _key(p: Path) -> str:
+    s = os.path.normpath(str(p))
+    return s.casefold() if os.name == "nt" else s
+
+
+def foreign_exec(d: Path, listed) -> list:
+    """-> sorted relative names of foreign executables / links in block folder d (empty = closed perimeter).
+    Unreadable folder -> ['<unreadable>'] (fail-closed)."""
+    ok = {_key(Path(x)) for x in listed}
+    bad, stack = [], [Path(d)]
+    try:
+        while stack:
+            cur = stack.pop()
+            with os.scandir(cur) as it:
+                for e in it:
+                    p = Path(e.path)
+                    junction = getattr(e, "is_junction", lambda: False)()
+                    if e.is_symlink() or junction:
+                        bad.append(p)
+                    elif e.is_dir(follow_symlinks=False):
+                        stack.append(p)
+                    elif p.suffix.casefold() in EXEC_EXT and _key(p) not in ok:
+                        bad.append(p)
+    except OSError:
+        return ["<unreadable>"]
+    return sorted(os.path.relpath(str(x), str(d)).replace(os.sep, "/") for x in bad)
 
 
 def package_paths(root: Path, block: str) -> list:
@@ -478,10 +522,21 @@ class Notice:
     text: str
 
 
+def launch_env(environ) -> dict:
+    """Environment of a launched step: secrets stripped (B35); B37 P-1a: cmd.exe must not look for programs in the
+    current folder (NoDefaultCurrentDirectoryInExePath=1 -- a powershell.cmd next to the step is not run instead of
+    PowerShell), PATH keeps only absolute folders (no '.', no relative entries)."""
+    env = {k: v for k, v in environ.items() if not _SECRET_ENV_RE.search(k)}
+    for k in [k for k in env if k.upper() == "PATH"]:
+        env[k] = os.pathsep.join(x for x in env[k].split(os.pathsep) if x and os.path.isabs(x.strip('"')))
+    env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return env
+
+
 def _default_launcher(script: Path, cwd: Path, log_path: Path, timeout_s: int) -> tuple:
     """cmd.exe /d /c <script> in the block folder, no shell string, no elevation, secrets stripped from the
     environment; output to a log file in the block folder (never to the receipt). -> (returncode, output text)."""
-    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV_RE.search(k)}
+    env = launch_env(os.environ)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with open(log_path, "wb") as lf:
         p = subprocess.run(["cmd.exe", "/d", "/c", str(script)], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=lf,

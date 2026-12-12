@@ -105,7 +105,8 @@ def test_facts_block_latest_per_source(tmp_path):
         el._DEFAULT.record(src, f"{src}{i}", ts=_ts(16, 10 + i))
     lines = el.facts_block(now=NOW).splitlines()
     ev = lines[2:]
-    assert [l.split("] ", 1)[1] for l in ev] == ["Garmin: garmin2", "Техника: devices4", "ТВ: tv5"]
+    # B37 G-1: the garmin record keeps its place (latest per source) but not its text
+    assert [l.split("] ", 1)[1] for l in ev] == ["Garmin: " + el.HEALTH_FACT, "Техника: devices4", "ТВ: tv5"]
 
 
 def test_facts_block_only_state():

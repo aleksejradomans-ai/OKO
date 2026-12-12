@@ -107,19 +107,37 @@ GUARD_LINE = "run: python tools/weakening_guard.py --base auto --head HEAD --col
 
 
 def test_b36_k1_slice1_workflow_unchanged_and_slice2_form_pre_accepted():
-    """fix1 (Ревизор CI-BASESTEP): шаг «code of the published base» проверяет workflow PINS ОПУБЛИКОВАННОЙ базы, и это
-    не снимается подписью. Срез 1 (B36) workflow не меняет; его PINS заранее принимают ровно один следующий текст шага
-    сторожа -- с якорем из vars.CONSENT_KEY_FP (срез 2). Любой другой текст шага -- красный."""
+    """B37 = срез 2 (было: срез 1 B36 workflow не менял, PINS заранее принимали текст с якорем). Теперь workflow несёт
+    якорь из vars.CONSENT_KEY_FP в шаге сторожа обоих джобов, хэш этого текста в PINS, RUN_SHA_NEXT пуст: шаг без якоря
+    или с любым другим якорем -- красный и в семантике/структуре."""
     text = WF.read_text(encoding="utf-8")
-    assert text.count(GUARD_LINE + "\n") == 2 and "key-anchor" not in text         # срез 1: workflow как в базе
+    assert text.count(GUARD_LINE + " " + FLAG + "\n") == 2                         # срез 2: оба джоба с якорем
     assert wfg.check_semantics(text) == []
-    nxt = text.replace(GUARD_LINE + "\n", GUARD_LINE + " " + FLAG + "\n")
-    assert nxt.count(FLAG) == 2 and wfg.check_semantics(nxt) == []                   # срез 2 пройдёт шаг базы = B36
-    for bad in (GUARD_LINE + " --key-anchor deadbeef", GUARD_LINE + " " + FLAG + " || true",
+    assert wfg.RUN_SHA_NEXT == {}
+    pins = wfg.PINS[".github/workflows/pytest.yml"]
+    assert wfg.check_structure(text, pins) == []
+    for bad in (GUARD_LINE, GUARD_LINE + " --key-anchor deadbeef", GUARD_LINE + " " + FLAG + " || true",
                 GUARD_LINE + ' --key-anchor "${{ env.CONSENT_KEY_FP }}"', GUARD_LINE + " --collect"):
-        assert wfg.check_semantics(text.replace(GUARD_LINE + "\n", bad + "\n")), bad
-    one = text.replace(GUARD_LINE + "\n", GUARD_LINE + " " + FLAG + "\n", 1)        # один джоб с якорем, другой без
-    assert wfg.check_semantics(one) == []                                           # (оба текста разрешены в срезе 1)
+        b = text.replace(GUARD_LINE + " " + FLAG + "\n", bad + "\n")
+        assert wfg.check_semantics(b) or wfg.check_structure(b, pins), bad
+    one = text.replace(GUARD_LINE + " " + FLAG + "\n", GUARD_LINE + "\n", 1)        # один джоб без якоря
+    assert any("run text of a critical step changed" in p for p in wfg.check_structure(one, pins))
+
+
+def test_b37_k1_empty_repository_variable_makes_the_guard_red(tmp_path):
+    """Аудит B36 §6.2: пустая vars.CONSENT_KEY_FP не должна давать тихое not_requested. Берём настоящий текст шага
+    сторожа из workflow, подставляем пустую переменную, режем как shell (оба джоба: cmd и bash дают пустой аргумент)
+    и отдаём хвост сторожу: красный anchor_empty."""
+    import shlex
+    text = WF.read_text(encoding="utf-8")
+    run = (GUARD_LINE + " " + FLAG).split("run: ", 1)[1]
+    assert text.count(run + "\n") == 2
+    argv = shlex.split(run.replace("${{ vars.CONSENT_KEY_FP }}", ""))
+    assert argv[-2:] == ["--key-anchor", ""], argv
+    d = _signed_repo(tmp_path)
+    rc1, out1 = _guard(d, *argv[-2:])
+    assert rc1 == 1 and "WEAKENING red consent_key_anchor:anchor_empty" in out1, out1
+    assert "not_requested" not in out1, out1
 
 
 def test_b36_k1_liar_base_key_is_checked_too(tmp_path):

@@ -116,6 +116,14 @@ def test_b36_p1_launch_runs_inside_the_hold_of_every_package_file(env):
     assert set(hold.paths) == want
 
 
+def test_b36_p1_nothing_to_hold_is_refused_even_if_the_hash_matches(env, monkeypatch):
+    """B37 LOW-1 (audit B36): returned -- it was in the first B36 snapshot 234bd09 and lost before b9f8fe6; it is the
+    only test that kills mutant M27 (launch() without the `not pkg_listed` refusal)."""
+    k, d = _pressed(env)
+    monkeypatch.setattr(kpp, "package_paths", lambda root, block: [])
+    _assert_refused_no_launch(env, k, k.launch(d))
+
+
 def test_b36_p1_hold_released_when_the_launcher_raises(env):
     hold = RecHold()
 

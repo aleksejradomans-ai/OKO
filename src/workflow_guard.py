@@ -511,22 +511,16 @@ def render_pins(text: str) -> dict:
 
 
 # generated from the B34 workflow by render_pins (tools: python -c ... render_pins); changes only together with the workflow
-# B36 K-1 (fix1, двухсрезный ввод якоря ключа): шаг CI «code of the published base» проверяет workflow среза PINS
-# ОПУБЛИКОВАННОЙ базы, и такая проблема строкой согласия не снимается. Поэтому срез 1 (B36) workflow НЕ меняет, а только
-# заранее разрешает ЕДИНСТВЕННЫЙ следующий текст шага сторожа -- с `--key-anchor "${{ vars.CONSENT_KEY_FP }}"`
-# (RUN_SHA_NEXT). Срез 2 (после публикации B36) вносит этот текст в workflow + baseline (подписанные строки) и
-# переносит его хэш в PINS, а RUN_SHA_NEXT очищает (тогда старый текст без якоря снова красный).
-RUN_SHA_NEXT = {
-    ("pytest-windows", "test weakening guard (published base)"):
-        frozenset({"da796e26b6e38ebd6239ee96d6110e9119d0f568a204fb03c75829db8edb62be"}),
-    ("pytest-linux", "test weakening guard (published base)"):
-        frozenset({"da796e26b6e38ebd6239ee96d6110e9119d0f568a204fb03c75829db8edb62be"}),
-}
-# B36 CI-1 (audit B35; same two-slice way as K-1): the guard code of the PUBLISHED base judges the workflow and a job
-# timeout problem is no consent key. Slice 1 (B36) leaves the workflow at 30 and pre-accepts ONLY the next value 45 of
-# pytest-windows; slice 2 (after B36 is published) sets 45 in the workflow + baseline (sealed lines), moves 45 into PINS
-# and empties TIMEOUT_NEXT (then 30 is red again).
-TIMEOUT_NEXT = {"pytest-windows": frozenset({"45"})}
+# B36 K-1 (fix1, двухсрезный ввод якоря ключа): шаг CI «code of the published base» проверяет workflow PINS
+# ОПУБЛИКОВАННОЙ базы, и такая проблема строкой согласия не снимается. Срез 1 (B36, b9f8fe6) workflow не менял и заранее
+# разрешал ровно один следующий текст шага сторожа (RUN_SHA_NEXT). B37 = срез 2: этот текст -- с
+# `--key-anchor "${{ vars.CONSENT_KEY_FP }}"` -- внесён в workflow + baseline, его хэш перенесён в PINS, RUN_SHA_NEXT пуст:
+# шаг сторожа без якоря снова красный; пустая переменная репозитория даёт `--key-anchor ""` -> anchor_empty -> красный.
+RUN_SHA_NEXT = {}
+# B36 CI-1 (audit B35; same two-slice way as K-1). Slice 1 (B36) pre-accepted only pytest-windows 45; B37 = slice 2:
+# the workflow is at 45, 45 is in PINS, TIMEOUT_NEXT is empty (30 and every other value are red again). The next change
+# of a job timeout needs a new slice 1 (a value in TIMEOUT_NEXT published first).
+TIMEOUT_NEXT = {}
 PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
                                                            'if': 'always()',
                                                            'needs': ['pytest-windows', 'pytest-linux'],
@@ -610,7 +604,7 @@ PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHO
                                                                       ['test weakening guard (published base)',
                                                                        'always()',
                                                                        'bash',
-                                                                       '18202eb6a9da6ce28822c6220901c60c740a1c602d8f87554678e1a12d90fa52',
+                                                                       'da796e26b6e38ebd6239ee96d6110e9119d0f568a204fb03c75829db8edb62be',
                                                                        'null',
                                                                        ''],
                                                                       ['test weakening guard (code of the published '
@@ -703,7 +697,7 @@ PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHO
                                                                         ['test weakening guard (published base)',
                                                                          'always()',
                                                                          'cmd',
-                                                                         '18202eb6a9da6ce28822c6220901c60c740a1c602d8f87554678e1a12d90fa52',
+                                                                         'da796e26b6e38ebd6239ee96d6110e9119d0f568a204fb03c75829db8edb62be',
                                                                          'null',
                                                                          ''],
                                                                         ['test weakening guard (code of the '
@@ -764,4 +758,4 @@ PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHO
                                                                          '"pytest_src.txt\\npytest_src.xml\\npytest_extra.txt\\npytest_extra.xml", '
                                                                          '"retention-days": "7"}',
                                                                          'actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f']],
-                                                              'timeout': '30'}}}}
+                                                              'timeout': '45'}}}}

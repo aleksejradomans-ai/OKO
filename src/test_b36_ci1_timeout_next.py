@@ -1,5 +1,5 @@
-"""B36 CI-1 slice 1: workflow_guard pre-accepts ONLY pytest-windows timeout 45 (TIMEOUT_NEXT); the workflow itself
-stays at 30 in B36 (the guard of the published base judges it). Liars: any other value / job stays red."""
+"""B36 CI-1 slice 1 -> B37 slice 2: the workflow runs pytest-windows at 45 (pinned in PINS); TIMEOUT_NEXT is empty, so
+the old 30 and every other value are red again. Liars: any other value / job stays red."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -49,4 +49,12 @@ def test_b36_ci1_linux_45_stays_red():
 
 
 def test_b36_ci1_next_is_exactly_one_value_for_one_job():
-    assert wg.TIMEOUT_NEXT == {"pytest-windows": frozenset({"45"})}
+    """B37 slice 2: the pre-accepted value is spent -- nothing is pre-accepted any more."""
+    assert wg.TIMEOUT_NEXT == {}
+
+
+def test_b37_ci1_slice2_workflow_is_at_45_and_30_is_red_again():
+    text = WF.read_text(encoding="utf-8")
+    assert wg.PINS[".github/workflows/pytest.yml"]["jobs"]["pytest-windows"]["timeout"] == "45"
+    assert "    runs-on: windows-latest\n    timeout-minutes: 45\n" in text
+    assert any("pytest-windows: job timeout changed: '30'" in p for p in _probs(_with_timeout("pytest-windows", "30")))

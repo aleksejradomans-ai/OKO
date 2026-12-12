@@ -38,7 +38,7 @@ jobs:
   pytest-windows:
     name: pytest-windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: "1"
@@ -71,7 +71,7 @@ jobs:
       - name: test weakening guard (published base)
         if: always()
         shell: cmd
-        run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt
+        run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt --key-anchor "${{ vars.CONSENT_KEY_FP }}"
 
       # B33 (H2.5) + B33 v2 (C3): the same guard with its code taken from the BASE = the published commit (git
       # merge-base HEAD origin/oko-live; none -> red): a change of the guard cannot certify itself; it takes effect
@@ -237,7 +237,7 @@ jobs:
       - name: test weakening guard (published base)
         if: always()
         shell: bash
-        run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt
+        run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt --key-anchor "${{ vars.CONSENT_KEY_FP }}"
 
       # B33 (H2.5) + B33 v2 (C3): the same guard with its code taken from the BASE = the published commit (git
       # merge-base HEAD origin/oko-live; none -> red): a change of the guard cannot certify itself; it takes effect
