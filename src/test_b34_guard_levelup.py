@@ -773,7 +773,7 @@ def test_b34_a6_actions_are_on_node24_versions():
 def _review_wf_forms() -> dict:
     """Review B34 attempt 1, table 4.3: 25 workflow corruptions (copied 1:1 from the Reviewer's description)."""
     Y = _wf()
-    WIN_PT = "          python -m pytest src -q -p no:cacheprovider -rxs --durations=30 --junitxml=pytest_src.xml > pytest_src.txt 2>&1\n          set PYTEST_RC=%ERRORLEVEL%\n          type pytest_src.txt\n          exit /b %PYTEST_RC%\n"
+    WIN_PT = "          python -m pytest src -n 2 -q -p no:cacheprovider -rxs --durations=30 --junitxml=pytest_src.xml > pytest_src.txt 2>&1\n          set PYTEST_RC=%ERRORLEVEL%\n          type pytest_src.txt\n          exit /b %PYTEST_RC%\n"  # B40 Windows split slice 2
     LIN_PT = "          set +e\n          python -m pytest src -q -p no:cacheprovider -rxs --durations=30 --junitxml=pytest_src.xml > pytest_src.txt 2>&1\n          PYTEST_RC=$?\n          cat pytest_src.txt\n          exit $PYTEST_RC\n"
     GUARD_CMD = "        run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt --key-anchor \"${{ vars.CONSENT_KEY_FP }}\"\n"  # B37 K-1 slice 2
     def r1(a, b):

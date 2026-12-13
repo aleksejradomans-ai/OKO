@@ -154,7 +154,11 @@ def test_workflow_has_windows_and_linux_jobs_with_the_same_commands():
         assert 'python-version: "3.12"' in job and "known_xfail.txt" in job
         assert "UNEXPECTED SKIP" in job and "MISSING SKIP" in job
     cmds = lambda j: sorted(x.strip() for x in j.splitlines() if x.strip().startswith("python -m p"))
-    assert cmds(w) == cmds(li) and len(cmds(w)) == 3      # pip install + pytest src + pytest root/tools
+    # B40 Windows split slice 2: the ONLY allowed difference -- pytest-windows runs `pytest src` with 2 xdist workers
+    par = [c for c in cmds(w) if c.startswith("python -m pytest src -n 2 -q ")]
+    assert len(par) == 1 and not any(" -n " in c for c in cmds(li))
+    same = lambda c: c.replace("python -m pytest src -n 2 -q ", "python -m pytest src -q ", 1)
+    assert [same(c) for c in cmds(w)] == cmds(li) and len(cmds(w)) == 3      # pip install + pytest src + pytest root/tools
 
 
 # --- B26: запуск на ci/**, один прогон на коммит, кэш pip, --durations, артефакты ------------------------------------

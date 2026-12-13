@@ -207,7 +207,7 @@ def check_semantics(text: str, structure: bool = True) -> list:
 TOP_KEYS_OK = ("name", "on", "permissions", "concurrency", "jobs")
 CONCURRENCY_OK = ("group: pytest-${{ github.sha }}", "cancel-in-progress: false")
 PIP_LINE = ("python -m pip install -c requirements.lock -r requirements.txt pytest pillow pypdf scipy python-docx "
-            "openpyxl pyloudnorm PyQt6 pymupdf")
+            "openpyxl pyloudnorm PyQt6 pymupdf pytest-xdist")
 _ENV_FILE_RE = re.compile(r"GITHUB_ENV|GITHUB_PATH|GITHUB_OUTPUT|GITHUB_STATE", re.I)
 _ENV_VAR_RE = re.compile(r"\b(PYTEST_ADDOPTS|PYTEST_PLUGINS|PYTEST_DISABLE_PLUGIN_AUTOLOAD|PYTHONPATH|PYTHONSTARTUP|"
                          r"PYTHONHOME|PYTHONSAFEPATH|PYTHONNOUSERSITE|PYTHONUSERBASE|PIP_[A-Z_]+|PYTHONWARNINGS)\b")
@@ -215,7 +215,9 @@ _PIP_RE = re.compile(r"\bpip(3)?(\.exe)?\s+install\b|-m\s+pip\b|\buv\s+pip\b|\be
 # B39 Windows split slice 1 (Operator Q2=[1]): exactly ONE next install line is pre-accepted -- the pinned set plus
 # pytest-xdist (pinned in requirements.lock). The workflow keeps PIP_LINE; slice 2 (B40) makes the next line PIP_LINE and
 # empties PIP_LINE_NEXT. Any other install line stays red.
-PIP_LINE_NEXT = (PIP_LINE + " pytest-xdist",)
+# B40 = slice 2 (Operator 13.12): the workflow installs pytest-xdist in both jobs (one install line, PIP_LINE above);
+# PIP_LINE_NEXT is empty -- the old line without xdist and every other line are red again.
+PIP_LINE_NEXT = ()
 
 
 def _env_rules(text: str) -> list:
@@ -525,7 +527,9 @@ def render_pins(text: str) -> dict:
 # The workflow keeps the serial run (pytest-xdist is only installed, pinned in requirements.lock); exactly ONE next
 # text of the critical step "pytest src" of pytest-windows is pre-accepted: the same command with `-n 2`. Slice 2 (B40)
 # puts it into the workflow + baseline + PINS and empties RUN_SHA_NEXT. Every other text (-n 4, -n auto, linux) is red.
-RUN_SHA_NEXT = {("pytest-windows", "pytest src"): ("32c3f92b1e2558b416e36114d0068c3d01193f52f34314ff5f1d5e8eef8d68b8",)}
+# B40 = slice 2: pytest-windows / pytest src runs with `-n 2` (workflow + baseline + PINS); RUN_SHA_NEXT is empty --
+# the serial text and every other text are red again. pytest-linux stays serial.
+RUN_SHA_NEXT = {}
 # B36 CI-1 (audit B35; same two-slice way as K-1). Slice 1 (B36) pre-accepted only pytest-windows 45; B37 = slice 2:
 # the workflow is at 45, 45 is in PINS, TIMEOUT_NEXT is empty (30 and every other value are red again). The next change
 # of a job timeout needs a new slice 1 (a value in TIMEOUT_NEXT published first).
@@ -734,7 +738,7 @@ PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHO
                                                                         ['pytest src',
                                                                          None,
                                                                          'cmd',
-                                                                         '8a519f267e71fa530978436f55de74a4f467cb615cbdda6541031b46d3c64025',
+                                                                         '32c3f92b1e2558b416e36114d0068c3d01193f52f34314ff5f1d5e8eef8d68b8',
                                                                          'null',
                                                                          ''],
                                                                         ['pytest root and tools',

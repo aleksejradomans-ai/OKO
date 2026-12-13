@@ -62,7 +62,7 @@ jobs:
         shell: pwsh
         run: |
           python --version
-          python -m pip install -c requirements.lock -r requirements.txt pytest pillow pypdf scipy python-docx openpyxl pyloudnorm PyQt6 pymupdf
+          python -m pip install -c requirements.lock -r requirements.txt pytest pillow pypdf scipy python-docx openpyxl pyloudnorm PyQt6 pymupdf pytest-xdist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Weakened tests vs the published base (B33 v2: --base auto = merge-base HEAD origin/oko-live, fetch-depth 0; no
@@ -123,7 +123,7 @@ jobs:
       - name: pytest src
         shell: cmd
         run: |
-          python -m pytest src -q -p no:cacheprovider -rxs --durations=30 --junitxml=pytest_src.xml > pytest_src.txt 2>&1
+          python -m pytest src -n 2 -q -p no:cacheprovider -rxs --durations=30 --junitxml=pytest_src.xml > pytest_src.txt 2>&1
           set PYTEST_RC=%ERRORLEVEL%
           type pytest_src.txt
           exit /b %PYTEST_RC%
@@ -231,7 +231,7 @@ jobs:
         run: |
           python --version
           pwsh --version
-          python -m pip install -c requirements.lock -r requirements.txt pytest pillow pypdf scipy python-docx openpyxl pyloudnorm PyQt6 pymupdf
+          python -m pip install -c requirements.lock -r requirements.txt pytest pillow pypdf scipy python-docx openpyxl pyloudnorm PyQt6 pymupdf pytest-xdist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: test weakening guard (published base)

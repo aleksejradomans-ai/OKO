@@ -94,7 +94,8 @@ def test_b39_p1d_liar_protection_failed_nothing_runs(env, monkeypatch, which):
 
 
 # --------------------------------------------------------------------------------------- LOW-7
-@pytest.mark.parametrize("name,report", [("run_b35_report.txt", True), ("push_b35_stage_metrics_1.txt", True),
+# B40 LOW-10 (Operator Q10=[1]): reports of steps are excluded by origin (kpp_returned.json), not by name -> False now.
+@pytest.mark.parametrize("name,report", [("run_b35_report.txt", False), ("push_b35_stage_metrics_1.txt", False),
                                          ("kpp_selfrun_1.log", True), ("started_run_b35_1.flag", True),
                                          ("REQUEST_B35_RUN.json", True), ("PROGRESS_b35.md", True),
                                          ("config.json", False), ("requirements.txt", False), ("list.csv", False)])

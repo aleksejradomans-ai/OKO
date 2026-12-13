@@ -434,36 +434,91 @@ def _data_files(d: Path, skip: set) -> dict:
 
 OUT_DIR = "out"                                     # B39 P-1e: output tray of a step inside the run copy
 OUT_ROOT = "_kpp_out"                               # ... moved after the step to <root>/_kpp_out/<block>/<action>_<ts>/
+RECEIPTS_DIR = "_receipts"                          # B40 NOTE-6: <root>/_kpp_out/_receipts/<block>/<tray name>.json
+KPP_OUT_KEEP_DAYS = 30                              # B40 NOTE-6: a tray with a receipt older than this is removed
+
+
+RETURNED_JOURNAL = "kpp_returned.json"              # B40 LOW-10: files after_step brought back into the block folder
+
+
+def read_returned(block_d: Path) -> dict:
+    """B40 LOW-10 (audit B39, Operator Q10=[1]): {relative path: sha16} of the files after_step returned into the block
+    folder (journal kpp_returned.json, written only by after_step). Missing / unreadable / malformed -> {} (nothing is
+    excluded, so a broken journal can only make the check stricter)."""
+    try:
+        raw = json.loads((Path(block_d) / RETURNED_JOURNAL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    files = raw.get("files") if isinstance(raw, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {str(k): str(v) for k, v in files.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def data16_of(data: dict, returned: dict) -> str:
+    """B39 LOW-7 + B40 LOW-10: sha16 over {rel: sha16} of inert data files without the service files (is_report_name)
+    and without the files after_step returned UNCHANGED (rel listed in the journal with the same sha16). A returned
+    file that was edited afterwards is hashed like any input. The journal file itself is hashed: only after_step writes
+    it, so a change between card and launch is a change of the inputs."""
+    rows = sorted((r, h) for r, h in data.items()
+                  if not is_report_name(Path(r).name) and returned.get(r) != h)
+    return sha16_bytes(cs.canonical({"data": rows}))
 
 
 def data_sha16(root: Path, block: str) -> str:
     """B39 LOW-7 (audit B38): sha16 over the inert data files of the block folder (relative name + sha16), the request
     files excluded (they have their own hash). Taken at the card, compared under the hold at the launch: a data file a
     step reads (config.json, requirements.txt ...) changed after the card -> pkg_changed. Not part of pkg_sha16, so
-    the reports of a previous step do not break the REQUIRES chain."""
+    the reports of a previous step do not break the REQUIRES chain. B40 LOW-10: reports are recognised by origin
+    (journal of after_step), not by their name."""
     files = package_files(root, block) or {}
+    d = block_dir(root, block)
     try:
-        data = _data_files(block_dir(root, block), {_key(Path(r)) for r in files})
+        data = _data_files(d, {_key(Path(r)) for r in files})
     except OSError:
         return "unreadable"
-    rows = sorted((r, h) for r, h in data.items() if not is_report_name(Path(r).name))
-    return sha16_bytes(cs.canonical({"data": rows}))
+    return data16_of(data, read_returned(d))
 
 
-_REPORT_RE = re.compile(r"(^REQUEST_|^kpp_|^started_|^PROGRESS_|_report|_metrics|\.log$|\.flag$)", re.IGNORECASE)
+# B40 LOW-10 (Operator Q10=[1]): only service files of the KPP itself are recognised by name; a step input named
+# like a report (config_report.json, x_metrics.csv) is hashed, reports of steps are excluded by the journal above.
+_REPORT_RE = re.compile(r"(^REQUEST_|^kpp_(?!returned\.json$)|^started_|^PROGRESS_|\.flag$)", re.IGNORECASE)
 
 
 def is_report_name(name: str) -> bool:
-    """B39 LOW-7: data files that steps WRITE (reports, metrics, logs, flags, progress, the request itself) -- they may
-    change between card and launch and stay out of data_sha16; every other data file (config.json, requirements.txt,
-    lists ...) is an input of a step and is hashed."""
+    """B39 LOW-7 / B40 LOW-10: service files of the KPP (the request, kpp_* receipts, launch flags, progress) -- they
+    change between card and launch and stay out of data_sha16. Everything else is an input of a step and is hashed,
+    unless after_step returned it unchanged (data16_of). The journal kpp_returned.json is NOT a service file."""
     return bool(_REPORT_RE.search(str(name)))
 
 
-def _current_sid() -> Optional[str]:      # pragma: no cover -- Windows only
+def _system_dir() -> Optional[str]:      # pragma: no cover -- Windows only
+    """B40 NOTE-2: the System32 folder from the kernel (GetSystemDirectoryW), not from PATH or an environment value."""
     try:
-        out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=30,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        import ctypes
+        buf = ctypes.create_unicode_buffer(520)
+        n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 520)
+        return buf.value if 0 < n < 520 else None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def sys_tool(name: str, sysdir: Optional[str] = None) -> Optional[str]:
+    """B40 NOTE-2 (audit B38/B39): full path of a Windows tool (whoami, icacls) in System32 -- a file of the same name
+    earlier in PATH or in the working folder is never run. No System32 known -> None (the caller fails closed)."""
+    d = sysdir if sysdir is not None else _system_dir()
+    if not d:
+        return None
+    return str(Path(d) / f"{name}.exe")
+
+
+def _current_sid(run=subprocess.run, tool=sys_tool) -> Optional[str]:
+    exe = tool("whoami")
+    if not exe:
+        return None
+    try:
+        out = run([exe, "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=30,
+                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         sid = out.strip().split(",")[-1].strip().strip('"')
         return sid if sid.startswith("S-1-") else None
     except (OSError, subprocess.SubprocessError):
@@ -479,17 +534,28 @@ def acl_argv(path: Path, sid: str) -> list:
 def protect_dir(path: Path) -> bool:
     """Closes the folder to other accounts (Windows: icacls, see acl_argv). Elsewhere: mode 0700. -> success."""
     if os.name == "nt":                               # pragma: no cover -- exercised on the Windows CI job / PC
-        sid = _current_sid()
-        if not sid:
-            return False
-        r = subprocess.run(acl_argv(path, sid), capture_output=True, timeout=60,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return r.returncode == 0
+        return protect_dir_windows(path)
     try:
         os.chmod(path, 0o700)
         return True
     except OSError:
         return False
+
+
+def protect_dir_windows(path: Path, run=subprocess.run, tool=sys_tool) -> bool:
+    """B40 NOTE-2: the Windows part of protect_dir -- whoami and icacls by their full System32 path (sys_tool); a tool
+    that cannot be located -> False, nothing is run."""
+    sid = _current_sid(run, tool)
+    exe = tool("icacls")
+    if not sid or not exe:
+        return False
+    argv = acl_argv(path, sid)
+    argv[0] = exe
+    try:
+        r = run(argv, capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
 
 
 def _rmtree_force(path: Path) -> None:
@@ -506,12 +572,14 @@ def _rmtree_force(path: Path) -> None:
     shutil.rmtree(path, onerror=_undo)
 
 
-def make_run_copy(block_d: Path, files: dict, base: Path) -> Optional[tuple]:
+def make_run_copy(block_d: Path, files: dict, base: Path, want_data16: Optional[str] = None) -> Optional[tuple]:
     """B38 P-1c: a fresh folder under base with ONLY the listed package bytes (re-hashed after the copy) plus copies of
     the inert data files (reports a step may read). B39 P-1d: the base and the copy are closed to other accounts BEFORE
     anything is copied (protect_dir; failure -> no copy), the listed files are read-only in the copy; an empty output
     tray out/ is created. Honest limit: a process of the SAME account can still add a file -- after_step turns that RED.
-    -> (run folder, {data rel: sha16}) | None (protection / copy failed; the folder is removed)."""
+    B40 P-1f (audit B39, Operator Q9=[1]): the data files are hashed IN THE COPY by the rule of the card (data16_of)
+    and compared with want_data16 (the value stored with the pressed nonce); a mismatch -> the copy is removed -> None.
+    -> (run folder, {data rel: sha16 of the copy}) | None (protection / copy / data check failed; folder removed)."""
     import shutil
     import stat
     import tempfile
@@ -530,11 +598,14 @@ def make_run_copy(block_d: Path, files: dict, base: Path) -> Optional[tuple]:
             if sha16_file(dst) != want:
                 raise OSError("copy differs")
             os.chmod(dst, stat.S_IREAD)
-        data = _data_files(block_d, {_key(Path(r)) for r in files})
-        for rel in data:
+        skip = {_key(Path(r)) for r in files}
+        for rel in _data_files(block_d, skip):
             dst = run / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(block_d) / rel, dst)
+        data = _data_files(run, skip)                 # B40 P-1f: hashes of what the step will actually read
+        if want_data16 is not None and data16_of(data, read_returned(run)) != want_data16:
+            raise OSError("data copy differs from the card")
         (run / OUT_DIR).mkdir(exist_ok=True)
         return run, data
     except OSError:
@@ -565,6 +636,7 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
         try:
             Path(out_dest).parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(tray), str(out_dest))
+            write_out_receipt(Path(out_dest), time.time())   # B40 NOTE-6: what the tray held, when it was moved
         except OSError:
             bad = "pkg_changed"
     if tray.exists():
@@ -580,17 +652,99 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
     if bad:
         return bad
     skip = {_key(Path(r)) for r in files}
+    back = {}
     try:
         for rel, h in _data_files(run, skip).items():
+            if rel == RETURNED_JOURNAL:                   # B40 LOW-10: a step cannot write the journal of origin
+                continue
             if data_before.get(rel) != h:
                 dst = Path(block_d) / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 if not _inside(dst, block_d):             # B39 LOW-8: never write outside the block folder
                     return "pkg_changed"
                 shutil.copyfile(run / rel, dst)
+                back[rel] = h
+        if back:
+            write_returned(block_d, back)
     except OSError:
         return "pkg_changed"
     return ""
+
+
+def _receipt_path(out_dest: Path) -> Path:
+    """<root>/_kpp_out/<block>/<tray> -> <root>/_kpp_out/_receipts/<block>/<tray>.json"""
+    out_dest = Path(out_dest)
+    return out_dest.parent.parent / RECEIPTS_DIR / out_dest.parent.name / f"{out_dest.name}.json"
+
+
+def write_out_receipt(out_dest: Path, now: float) -> Path:
+    """B40 NOTE-6: receipt of a moved tray -- block, tray name, UTC time of the move, {rel: sha16} of every file.
+    Kept apart from the tray (_receipts/), written atomically; the receipt stays when the tray is removed by age."""
+    out_dest = Path(out_dest)
+    files = {}
+    for f in sorted(out_dest.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            files[f.relative_to(out_dest).as_posix()] = sha16_file(f)
+    rp = _receipt_path(out_dest)
+    rp.parent.mkdir(parents=True, exist_ok=True)
+    body = {"schema": "kpp-out-receipt-1", "block": out_dest.parent.name, "tray": out_dest.name,
+            "moved_at": dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "moved_ts": int(now), "files": files}
+    tmp = rp.with_name(rp.name + ".tmp")
+    tmp.write_text(json.dumps(body, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, rp)
+    return rp
+
+
+def prune_out(out_root: Path, now: float, keep_days: int = KPP_OUT_KEEP_DAYS) -> dict:
+    """B40 NOTE-6: removes trays under out_root/<block>/ whose receipt says they were moved more than keep_days ago.
+    Only a tray WITH a readable receipt naming it is ever removed (a folder the KPP did not write stays); the receipt
+    gets "pruned_at". -> {"removed": [names], "kept": n, "failed": [names]} (failures are reported, not hidden)."""
+    out_root = Path(out_root)
+    res = {"removed": [], "kept": 0, "failed": []}
+    rdir = out_root / RECEIPTS_DIR
+    if not rdir.is_dir():
+        return res
+    limit = now - keep_days * 86400
+    for rp in sorted(rdir.glob("*/*.json")):
+        try:
+            body = json.loads(rp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            res["failed"].append(rp.name)
+            continue
+        if not isinstance(body, dict) or body.get("pruned_at"):
+            continue
+        tray = out_root / rp.parent.name / rp.name[:-len(".json")]
+        if body.get("tray") != tray.name or body.get("block") != rp.parent.name:
+            res["failed"].append(rp.name)
+            continue
+        if not isinstance(body.get("moved_ts"), int) or body["moved_ts"] > limit:
+            res["kept"] += 1
+            continue
+        try:
+            if tray.is_symlink() or not _inside(tray, out_root):
+                raise OSError("tray outside the output root")
+            if tray.is_dir():
+                _rmtree_force(tray)
+            body["pruned_at"] = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            tmp = rp.with_name(rp.name + ".tmp")
+            tmp.write_text(json.dumps(body, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+            os.replace(tmp, rp)
+            res["removed"].append(tray.name)
+        except OSError:
+            res["failed"].append(tray.name)
+    return res
+
+
+def write_returned(block_d: Path, back: dict) -> None:
+    """B40 LOW-10: merges {rel: sha16} of the files just returned into kpp_returned.json (atomic replace)."""
+    files = read_returned(block_d)
+    files.update(back)
+    path = Path(block_d) / RETURNED_JOURNAL
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"schema": "kpp-returned-v1", "files": dict(sorted(files.items()))},
+                              ensure_ascii=True, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 class PackageHold:
@@ -799,6 +953,7 @@ class Kpp:
         self.root = Path(root or default_root())
         self.db = Path(db or default_db())
         self.run_base = Path(run_base) if run_base else self.db.parent / "kpp_run"     # B38 P-1c: run copies
+        self.out_pruned: Optional[dict] = None          # B40 NOTE-6: last prune_out result of a launch
         self.journal_db = Path(journal_db) if journal_db else cs.default_db()
         self.word_file = Path(word_file) if word_file else None
         self.launcher = launcher or _default_launcher
@@ -1354,7 +1509,8 @@ class Kpp:
                             # B38 P-1c (audit B37): the step runs from a COPY of the checked bytes in a run folder of
                             # the bot, not from the block folder that stays open while the step runs (up to 3 h)
                             files = package_files(self.root, d.block)
-                            made = make_run_copy(sp.parent, files, self.run_base) if files else None
+                            made = (make_run_copy(sp.parent, files, self.run_base, self._data16(d.ref16))
+                                    if files else None)   # B40 P-1f: second stage -- the copy against the card
                             if made is None:
                                 result, code, rc, out = "REFUSED", "pkg_changed", None, ""
                             else:
@@ -1373,6 +1529,7 @@ class Kpp:
                                 finally:
                                     post = after_step(sp.parent, run_dir, files, data_before, held, out_dest)
                                     _rmtree_force(run_dir)
+                                    self.out_pruned = prune_out(self.root / OUT_ROOT, time.time())   # B40 NOTE-6
                     finally:
                         hold.__exit__(None, None, None)
                 if rc is not None:

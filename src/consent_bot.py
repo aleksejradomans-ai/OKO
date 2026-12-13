@@ -16,6 +16,7 @@ from typing import Optional
 
 import consent as cs
 import consent_sig as sg
+import weakening_guard as wg
 from consent_handler import (KEY_FP_CODE, answer_live, answer_live_batch, fingerprint, key_confirmed, load_secret,
                              read_questions)
 
@@ -54,8 +55,12 @@ def key_parts(key: str) -> tuple:
 
 
 def is_red(key: str) -> bool:
+    """B40 LOW-11 (audit B39): ONE source of the red zone -- the guarded zone of the weakening guard
+    (weakening_guard.is_guarded_path: guarded files, tools/, workflows, conftest / pytest config / dependency files),
+    plus every .github/ path and the kinds in RED_KINDS. RED_PATHS stays as a list for the card text only; a test keeps
+    it a subset of the guarded zone, so the two lists cannot drift apart."""
     kind, path = key_parts(key)
-    return kind in RED_KINDS or path.startswith(".github/") or path in RED_PATHS
+    return kind in RED_KINDS or path.startswith(".github/") or path in RED_PATHS or wg.is_guarded_path(path)
 
 
 def sealed_keys(pending_dir: Path, block: str) -> set:

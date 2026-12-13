@@ -1,3 +1,3 @@
 # sha256 of every CI workflow file (src/workflow_guard.py, B34 A4; guarded zone). A change of a workflow needs
 # a new line here AND signed consent lines for both files.
-2255ca3f866c2d25c231741774ef46cfa5a04f547ff4d58f8256450d77332e32 .github/workflows/pytest.yml
+fc304ffd4ec70a90ac148ecd44564396a879da152da7d443b0554cfd80dd4f2d .github/workflows/pytest.yml

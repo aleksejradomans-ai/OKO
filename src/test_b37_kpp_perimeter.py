@@ -83,12 +83,6 @@ def test_b37_p1a_liar_executable_dropped_after_the_press_is_refused(env, rel):
     _refused_no_launch(env, env.k.launch(d))
 
 
-def test_b37_p1a_control_report_written_after_the_press_still_green(env):
-    d = _pressed(env)
-    (env.root / "b35" / "run_b35_report.txt").write_text("report\n", encoding="ascii")
-    assert env.k.launch(d)["result"] == "GREEN"
-
-
 # --------------------------------------------------------------------------------------- environment of the step
 def test_b37_p1a_launch_env_no_current_folder_search_and_absolute_path_only():
     absd = str(Path(os.path.abspath(os.sep)) / "Windows" / "System32")
