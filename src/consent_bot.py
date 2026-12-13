@@ -16,7 +16,8 @@ from typing import Optional
 
 import consent as cs
 import consent_sig as sg
-from consent_handler import KEY_FP_CODE, answer_live, fingerprint, key_confirmed, load_secret, read_questions
+from consent_handler import (KEY_FP_CODE, answer_live, answer_live_batch, fingerprint, key_confirmed, load_secret,
+                             read_questions)
 
 
 def _pub_of(secret_path: Path) -> Optional[bytes]:
@@ -28,12 +29,33 @@ def _pub_of(secret_path: Path) -> Optional[bytes]:
 
 
 # B38 (PLAN priority 1, Operator 12.12): ONE answer signs the whole block. `/consent all` shows a card -- block, number
-# of lines, the short list and the manifest code; `/consent all <manifest16> 1` signs exactly that set. The manifest is
-# the sha16 of every open (not yet sealed) question line of ONE block: code, key, reason, day, version. Any change of a
-# single line, an added or removed line, a second block, a manifest of an earlier set -> nothing is signed (fail-closed).
-# Each line still gets its own live journal entry and its own Ed25519 seal (src/consent_handler.answer_live), so CI and
-# the guard check exactly what they checked before; a repeated answer finds no open lines (sealed ones are skipped).
-BATCH_TAG = "oko-consent-batch-v1"
+# of lines, the list and the manifest code; `/consent all <manifest16> 1` signs exactly that set. The manifest is the
+# sha16 of every open (not yet sealed) question line of ONE block and ONE zone: code, key, reason, day, version. Any
+# change of a single line, an added or removed line, a second block, a manifest of an earlier set -> nothing is signed.
+# Each line still gets its own live journal entry and its own Ed25519 seal, so CI checks exactly what it checked before.
+# B39 C-B1 (audit B38, MEDIUM, Operator Q1=[1] 12.12): no blind signature. The card shows per line the kind, the path,
+# the reason (80 chars) and the first 8 hex of the version. Lines of the RED ZONE (guarded_change, anything under
+# .github/, the guard / workflow / consent modules) never ride in the ordinary package: `/consent all` covers only the
+# ordinary lines; the red lines get their own package `/consent red` whose card shows every line in FULL (key, reason,
+# day, version) and its own manifest code. B39 LOW-9: the seals of a package are written in one write
+# (consent_handler.answer_live_batch) -- a failure in the middle leaves no seal of the set.
+BATCH_TAG = "oko-consent-batch-v2"
+RED_KINDS = ("guarded_change",)
+RED_PATHS = ("src/workflow_guard.py", "src/weakening_guard.py", "tools/weakening_guard.py", "src/map_body_guard.py",
+             "src/consent_sig.py", "src/consent_handler.py", "src/consent_bot.py", "src/consent.py",
+             "tools/consent_lines.py", "tools/audit_gate.py")
+ZONES = {"all": "обычные", "red": "красная зона"}
+
+
+def key_parts(key: str) -> tuple:
+    """allow-line key -> (kind, path): 'guarded_change:src/x.py::<module>@<blob>' -> ('guarded_change', 'src/x.py')."""
+    kind, _, rest = str(key).partition(":")
+    return kind, rest.split("::")[0]
+
+
+def is_red(key: str) -> bool:
+    kind, path = key_parts(key)
+    return kind in RED_KINDS or path.startswith(".github/") or path in RED_PATHS
 
 
 def sealed_keys(pending_dir: Path, block: str) -> set:
@@ -50,51 +72,74 @@ def sealed_keys(pending_dir: Path, block: str) -> set:
     return out
 
 
-def open_batch(qs: dict, pending_dir: Path) -> tuple:
-    """-> (block | None, [(code, key, reason, day, version)] sorted by code, manifest16 | None, problem).
-    problem: '' | 'none' (nothing open) | 'blocks' (open lines of more than one block)."""
+def open_batch(qs: dict, pending_dir: Path, zone: str = "all") -> tuple:
+    """-> (block | None, [(code, key, reason, day, version)] of the zone sorted by code, manifest16 | None, problem).
+    zone: 'all' (ordinary lines) | 'red' (red zone). problem: '' | 'none' (nothing open in the zone) | 'blocks' (open
+    lines of more than one block, any zone)."""
+    if zone not in ZONES:
+        raise ValueError("zone")
     rows = {}
     for code, (block, key, reason, day, version) in qs.items():
         if (key, version) not in sealed_keys(pending_dir, block):
             rows.setdefault(block, []).append((code, key, reason, day, version))
+    if len(rows) > 1:
+        return None, [], None, "blocks"
     if not rows:
         return None, [], None, "none"
-    if len(rows) != 1:
-        return None, [], None, "blocks"
     block, items = next(iter(rows.items()))
-    items.sort()
-    text = BATCH_TAG + "|" + block + "\n" + "\n".join("|".join(x) for x in items)
+    items = sorted(x for x in items if is_red(x[1]) == (zone == "red"))
+    if not items:
+        return block, [], None, "none"
+    text = BATCH_TAG + "|" + zone + "|" + block + "\n" + "\n".join("|".join(x) for x in items)
     return block, items, sg.sha16(text.encode("utf-8")), ""
 
 
-def _batch(a: list, *, qs: dict, pub: bytes, fp: str, secret_path: Path, db: Path, pending_dir: Path) -> str:
-    block, items, m16, problem = open_batch(qs, pending_dir)
-    if problem == "none":
-        return "Открытых строк согласия нет: подписывать нечего."
+def card_line(item: tuple) -> str:
+    """One line of the ordinary card: code, kind, path, reason (80 chars), 8 hex of the version."""
+    code, key, reason, _day, version = item
+    kind, path = key_parts(key)
+    r = reason if len(reason) <= 80 else reason[:79] + "…"
+    return f"· {code}: {kind} {path} -- {r} · v{version[:8]}"
+
+
+def card_full(item: tuple) -> str:
+    """One line of the red card: the WHOLE line (key, reason, day, version)."""
+    code, key, reason, day, version = item
+    return f"· {code}\n  ключ: {key}\n  причина: {reason}\n  дата: {day} · версия: {version}"
+
+
+def _batch(a: list, zone: str, *, qs: dict, pub: bytes, fp: str, secret_path: Path, db: Path, pending_dir: Path) -> str:
+    block, items, m16, problem = open_batch(qs, pending_dir, zone)
+    cmd = f"/consent {zone}"
     if problem == "blocks":
         return "Открыты строки разных блоков: пакетная подпись только для одного блока. Ничего не подписано."
+    if problem == "none":
+        other = "red" if zone == "all" else "all"
+        rest = open_batch(qs, pending_dir, other)[1]
+        tail = f" Открыто в другом пакете ({ZONES[other]}): {len(rest)} — /consent {other}." if rest else ""
+        return f"Открытых строк ({ZONES[zone]}) нет: подписывать нечего.{tail}"
     if len(a) == 1:
-        short = "\n".join(f"· {c}: {k.split(':', 1)[-1].split('::')[0]}" for c, k, _r, _d, _v in items)
-        return (f"Блок {block}: {len(items)} строк согласия, пакет {m16}.\n{short}\n"
-                f"Подписать весь пакет одним ответом: /consent all {m16} 1 (или 0 -- отказ по всем строкам).")
+        body = "\n".join((card_full if zone == "red" else card_line)(x) for x in items)
+        red_note = ""
+        if zone == "all":
+            n_red = len(open_batch(qs, pending_dir, "red")[1])
+            if n_red:
+                red_note = f"\nКрасная зона ({n_red}) в этот пакет не входит: отдельно /consent red."
+        return (f"Блок {block}, пакет «{ZONES[zone]}»: {len(items)} строк, код пакета {m16}.\n{body}{red_note}\n"
+                f"Подписать этот пакет одним ответом: {cmd} {m16} 1 (или 0 -- отказ по всем его строкам).")
     if len(a) != 3 or a[2] not in ("0", "1"):
-        return "Формат: /consent all <код пакета> 1|0"
+        return f"Формат: {cmd} <код пакета> 1|0"
     if a[1] != m16:
         return f"Код пакета не совпадает с открытыми строками (сейчас {m16}): состав изменился. Ничего не подписано."
     if a[2] == "1" and not key_confirmed(db, pub):
         return f"Сначала подтвердите отпечаток ключа: /consent key (ключ {fp} не подтверждён). Ничего не подписано."
-    secret = load_secret(secret_path)
-    done = []
-    for code, key, reason, day, version in items:
-        try:
-            answer_live(secret=secret, db=db, pending_dir=pending_dir, key=key, reason=reason, day=day, code=code,
-                        block=block, answer=int(a[2]), version=version)
-        except Exception as e:  # noqa: BLE001 -- stop at the first failure and say exactly how far it went
-            return (f"Пакет {m16}: сбой на строке {code} ({type(e).__name__}); подписано {len(done)} из {len(items)}: "
-                    f"{', '.join(done) or 'ничего'}. Остальное не подписано.")
-        done.append(code)
-    verb = "подписан целиком" if a[2] == "1" else "отклонён целиком (записаны отказы)"
-    return f"Пакет {m16} блока {block}: {verb}, строк {len(done)}."
+    try:
+        res = answer_live_batch(secret=load_secret(secret_path), db=db, pending_dir=pending_dir, block=block,
+                                answer=int(a[2]), items=items)
+    except Exception as e:  # noqa: BLE001 -- the seals are written in one write at the end: none of this set exists
+        return f"Пакет {m16}: сбой ({type(e).__name__}); печатей этого пакета нет, ответ можно повторить."
+    verb = "подписан целиком" if a[2] == "1" else "отклонён целиком (записаны отказы; строки остаются открытыми)"
+    return f"Пакет {m16} блока {block} ({ZONES[zone]}): {verb}, строк {len(res)}."
 
 
 def telegram_command(args: list, *, is_host: bool, channel: str, secret_path: Path, db: Path, pending_dir: Path,
@@ -105,8 +150,10 @@ def telegram_command(args: list, *, is_host: bool, channel: str, secret_path: Pa
       /consent key <fp16> 1         -> confirm the fingerprint (journal entry, live)
       /consent <code>               -> the exact line that would be sealed
       /consent <code> 1|0           -> live answer: journal entry; for 1 a seal (only with a confirmed key)
-      /consent all                  -> B38: card of the whole block (number of lines, list, manifest code)
-      /consent all <manifest16> 1|0 -> B38: one answer for every open line of the block (fail-closed on any change)
+      /consent all                  -> B38/B39: card of the ordinary lines (kind, path, reason, version prefix, code)
+      /consent all <manifest16> 1|0 -> one answer for every open ordinary line of the block (fail-closed on any change)
+      /consent red                  -> B39: card of the red-zone lines, every line in full
+      /consent red <manifest16> 1|0 -> one answer for every open red-zone line of the block
     The reply is the Operator's text (Russian); machine codes stay ASCII."""
     if not is_host:
         return "Команда согласий доступна только хозяину."
@@ -135,8 +182,8 @@ def telegram_command(args: list, *, is_host: bool, channel: str, secret_path: Pa
                 "question_sha16": sg.sha16(pub.hex().encode("ascii")), "question_code": KEY_FP_CODE,
                 "task": blocks[-1], "origin": "live"}, db, now=now)
         return f"Ключ {fp}: {'подтверждён' if a[2] == '1' else 'отклонён'} (запись журнала)."
-    if a[0] == "all":
-        return _batch(a, qs=qs, pub=pub, fp=fp, secret_path=secret_path, db=db, pending_dir=pending_dir)
+    if a[0] in ZONES:
+        return _batch(a, a[0], qs=qs, pub=pub, fp=fp, secret_path=secret_path, db=db, pending_dir=pending_dir)
     code = a[0]
     if code not in qs:
         return f"Вопроса с кодом {code} нет."

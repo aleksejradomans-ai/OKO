@@ -118,14 +118,22 @@ def test_b38_p1c_liar_file_dropped_into_the_run_copy_during_the_step_is_red(env,
     assert r["result"] == "RED" and r["code"] == "pkg_changed", r
 
 
+def _writable(path):
+    """B39 P-1d: listed files of the run copy are read-only; a process of the SAME account can clear that bit first --
+    the liar below does exactly that, and after_step must still turn the receipt RED."""
+    import stat
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    return path
+
+
 def test_b38_p1c_liar_listed_file_changed_in_the_run_copy_is_red(env):
-    k = _k(env, Dropper(lambda s, c: (c / "gen" / "tool.py").write_text("T = 2\n", encoding="ascii")))
+    k = _k(env, Dropper(lambda s, c: _writable(c / "gen" / "tool.py").write_text("T = 2\n", encoding="ascii")))
     r = k.launch(_pressed(env, k=k))
     assert r["result"] == "RED" and r["code"] == "pkg_changed", r
 
 
 def test_b38_p1c_liar_listed_file_deleted_in_the_run_copy_is_red(env):
-    k = _k(env, Dropper(lambda s, c: (c / "files" / "src" / "x.py").unlink()))
+    k = _k(env, Dropper(lambda s, c: _writable(c / "files" / "src" / "x.py").unlink()))
     r = k.launch(_pressed(env, k=k))
     assert r["result"] == "RED" and r["code"] == "pkg_changed", r
 

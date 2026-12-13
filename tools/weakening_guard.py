@@ -266,7 +266,10 @@ def main(argv=None) -> int:
     _say(f"CONSENT_SIG delta_lines={sig_n} usable={len(allow)} bad={len(sig_bad)} key={sig_src}")
     if a.key_anchor is None:
         anc_bad = []
-        _say("CONSENT_KEY_ANCHOR not_requested (CI passes --key-anchor from the repository variable)")
+        # B39 LOW-4 (audits B37/B38): the old text claimed CI passes the anchor -- not true for the step with the code of
+        # the published base; the anchor is checked in the step with the code of the snapshot.
+        _say("CONSENT_KEY_ANCHOR not_requested (no --key-anchor in this run; in CI the anchor is checked in the step "
+             "with the code of the snapshot, not in the step with the code of the published base)")
     else:
         anc_bad = anchor_problems(repo, b, h, a.key_anchor)                                  # B36 K-1
         for x in anc_bad:

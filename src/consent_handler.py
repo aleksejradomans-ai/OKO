@@ -25,10 +25,9 @@ def pending_path(base: Path, block: str) -> Path:
     return Path(base) / f"consent_sig_pending_{block}.txt"
 
 
-def answer_live(*, secret: bytes, db: Path, pending_dir: Path, key: str, reason: str, day: str, code: str, block: str,
-                answer: int, version: str) -> dict:
-    """-> {entry_sha16, signed, line, issued_at}. The time is the handler's own clock (UTC, never a caller value);
-    version = 32 hex of the git blob of the key's path in the snapshot the question is about."""
+def _entry_and_seal(*, secret: bytes, db: Path, key: str, reason: str, day: str, code: str, block: str, answer: int,
+                    version: str) -> dict:
+    """Journal entry + (for answer 1) the seal line, NOT yet written to the pending file."""
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     issued_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     v_core = (reason, day, code, "")
@@ -38,14 +37,46 @@ def answer_live(*, secret: bytes, db: Path, pending_dir: Path, key: str, reason:
     row = next(x for x in cs.list_entries(db) if x["entry_id"] == r["entry_id"])
     e16 = row["entry_sha16"]
     if int(answer) != 1:
-        return {"entry_sha16": e16, "signed": False, "line": None, "issued_at": issued_at}
+        return {"entry_sha16": e16, "signed": False, "line": None, "issued_at": issued_at, "seal": None}
     v = (reason, day, code, e16)
     sig = sg.sign_line(secret, block, issued_at, key, v, version)
+    return {"entry_sha16": e16, "signed": True, "line": sg.full_line(key, v), "issued_at": issued_at,
+            "seal": f"{key} | {block} | {issued_at} | {version} | {sig}\n"}
+
+
+def _append_seals(pending_dir: Path, block: str, seals: list) -> None:
+    if not seals:
+        return
     p = pending_path(pending_dir, block)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a", encoding="utf-8", newline="\n") as fh:
-        fh.write(f"{key} | {block} | {issued_at} | {version} | {sig}\n")
-    return {"entry_sha16": e16, "signed": True, "line": sg.full_line(key, v), "issued_at": issued_at}
+        fh.write("".join(seals))                      # B38 LOW-9 / B39: one write for the whole set
+
+
+def answer_live(*, secret: bytes, db: Path, pending_dir: Path, key: str, reason: str, day: str, code: str, block: str,
+                answer: int, version: str) -> dict:
+    """-> {entry_sha16, signed, line, issued_at}. The time is the handler's own clock (UTC, never a caller value);
+    version = 32 hex of the git blob of the key's path in the snapshot the question is about."""
+    r = _entry_and_seal(secret=secret, db=db, key=key, reason=reason, day=day, code=code, block=block, answer=answer,
+                        version=version)
+    _append_seals(pending_dir, block, [r["seal"]] if r["seal"] else [])
+    return {k: r[k] for k in ("entry_sha16", "signed", "line", "issued_at")}
+
+
+def answer_live_batch(*, secret: bytes, db: Path, pending_dir: Path, block: str, answer: int, items: list) -> list:
+    """B39 (audit B38 LOW-9): one live answer for a set of lines [(code, key, reason, day, version)]. Every line gets its
+    own journal entry; the seals are computed in memory and appended to the pending file in ONE write after the last
+    line -- a failure in the middle leaves NO seal of this set (the open set stays the same, the answer can be repeated).
+    -> [{code, entry_sha16, signed}]."""
+    out, seals = [], []
+    for code, key, reason, day, version in items:
+        r = _entry_and_seal(secret=secret, db=db, key=key, reason=reason, day=day, code=code, block=block,
+                            answer=answer, version=version)
+        out.append({"code": code, "entry_sha16": r["entry_sha16"], "signed": r["signed"]})
+        if r["seal"]:
+            seals.append(r["seal"])
+    _append_seals(pending_dir, block, seals)
+    return out
 
 
 def load_secret(path: Path) -> Optional[bytes]:

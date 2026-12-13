@@ -1,6 +1,7 @@
-"""B38 CI-1L slice 1 (audit B37 look-ahead: pytest-linux 24:51 of its 30-minute limit). The workflow is unchanged
-(linux 30, pinned); exactly one next value is pre-accepted: pytest-linux 45. Liars: any other linux value, any other job,
-or a workflow already changed in this slice."""
+"""B38 CI-1L slice 1 (audit B37 look-ahead: pytest-linux 24:51 of its 30-minute limit) pre-accepted exactly one next
+value: pytest-linux 45. B39 slice 2 put 45 into the workflow (test_b39_ci_slices.py); the tests below stay true: 45 is
+clean, every other linux value and every other job stays red. The two slice-1-only tests (workflow still 30, TIMEOUT_NEXT
+== linux 45) were removed in B39 -- their statements are no longer true by design."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,13 +10,6 @@ import pytest
 
 import workflow_guard as wg
 from test_b36_ci1_timeout_next import WF, _probs, _with_timeout
-
-
-def test_b38_ci1l_published_workflow_unchanged_linux_still_30():
-    text = WF.read_text(encoding="utf-8")
-    assert _probs(text) == []
-    assert wg.PINS[".github/workflows/pytest.yml"]["jobs"]["pytest-linux"]["timeout"] == "30"
-    assert "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n" in text
 
 
 def test_b38_ci1l_linux_45_is_pre_accepted():
@@ -30,7 +24,3 @@ def test_b38_ci1l_other_linux_timeouts_stay_red(value):
 @pytest.mark.parametrize("job,value", [("pytest-windows", "30"), ("pytest-windows", "60"), ("control-map", "45")])
 def test_b38_ci1l_other_jobs_stay_red(job, value):
     assert any(f"{job}: job timeout changed" in p for p in _probs(_with_timeout(job, value)))
-
-
-def test_b38_ci1l_exactly_one_value_for_one_job():
-    assert wg.TIMEOUT_NEXT == {"pytest-linux": ("45",)}

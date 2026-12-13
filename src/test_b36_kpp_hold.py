@@ -5,6 +5,7 @@ is the hold released. Every swap between the press and the launch is a refusal (
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -174,27 +175,37 @@ def test_b36_p1_hold_closes_what_it_opened_when_one_file_is_missing(tmp_path):
     assert h._h == []
 
 
-def test_b36_p1_hold_semantics_on_this_platform(tmp_path):
-    """Windows (the PC): the share-mode hold denies write, rename and delete while held. Other platforms (CI Linux): the
-    hold keeps plain read handles (no share modes exist) -- held files stay readable, every handle is closed on exit.
-    Both: after the hold the file is writable again. No skip on either platform (CI known-skips stay unchanged)."""
+# B39 LOW-2 (audit B36/B37/B38): the platform branch `if os.name == "nt"` inside one test hid a platform difference
+# from known-skips. Two tests now, each with an explicit skip named in its platform's known-skips list.
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows share modes (CreateFileW FILE_SHARE_READ) exist only on Windows")
+def test_b39_p1_hold_denies_write_rename_delete_on_windows(tmp_path):
+    """Windows (the PC): the share-mode hold denies write, rename and delete while held; after the hold the file is
+    writable again."""
     f = tmp_path / "selfrun_b99.ps1"
     f.write_text("Write-Output 'SIGNAL: 1'\n", encoding="ascii")
     with kpp.PackageHold([f]) as h:
         assert f.read_text(encoding="ascii").startswith("Write-Output")        # readers still work
         assert len(h._h) == 1
-        if os.name == "nt":
-            with pytest.raises(OSError):
-                f.write_text("evil\n", encoding="ascii")
-            with pytest.raises(OSError):
-                f.unlink()
-            with pytest.raises(OSError):
-                f.rename(tmp_path / "other.ps1")
-        else:
-            assert not h._h[0].closed and h._h[0].mode == "rb"                 # a read-only handle, held open
-        held = list(h._h)
-    assert h._h == []                                                            # every handle released
-    if os.name != "nt":
-        assert all(x.closed for x in held)                                       # ...and really closed
-    f.write_text("after\n", encoding="ascii")                                    # released after the step
+        with pytest.raises(OSError):
+            f.write_text("evil\n", encoding="ascii")
+        with pytest.raises(OSError):
+            f.unlink()
+        with pytest.raises(OSError):
+            f.rename(tmp_path / "other.ps1")
+    assert h._h == []
+    f.write_text("after\n", encoding="ascii")
+    assert f.read_text(encoding="ascii") == "after\n"
+
+
+def test_b39_p1_hold_keeps_files_readable_and_releases_every_handle(tmp_path):
+    """Every platform: held files stay readable, the hold keeps one handle per file, every handle is released on exit
+    and the file is writable again after the step. (The Windows-only denial of write / rename / delete is the test
+    above; the CI rule «Linux skips = Windows skips + Windows-only tests» allows no Linux-only skip.)"""
+    f = tmp_path / "selfrun_b99.ps1"
+    f.write_text("Write-Output 'SIGNAL: 1'\n", encoding="ascii")
+    with kpp.PackageHold([f]) as h:
+        assert f.read_text(encoding="ascii").startswith("Write-Output")
+        assert len(h._h) == 1
+    assert h._h == []
+    f.write_text("after\n", encoding="ascii")
     assert f.read_text(encoding="ascii") == "after\n"

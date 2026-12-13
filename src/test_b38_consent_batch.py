@@ -15,7 +15,7 @@ import consent_sig as sg
 from test_b34_attempt3 import SECRET
 
 V = "e" * 32
-K1 = "guarded_change:src/aa.py::<module>@" + "a" * 32
+K1 = "map_import_changed:src/aa.py::<module>@" + "a" * 32   # B39: ordinary zone (guarded_change = red zone, own package)
 K2 = "map_import_changed:src/bb.py::<module>@" + "b" * 32
 K3 = "test_body_changed:src/test_cc.py::test_x@" + "c" * 32
 
@@ -141,14 +141,20 @@ def test_b38_batch_partly_sealed_block_signs_only_the_rest(tmp_path):
 
 
 def test_b38_batch_failure_midway_says_how_far_it_went(tmp_path, monkeypatch):
+    """B39 LOW-9 (audit B38): a failure in the middle leaves NO seal of the set (one write at the end) and says so;
+    the same answer can be repeated and then seals all three."""
     env = _env(tmp_path)
     _confirm(env)
-    real = cb.answer_live
+    import consent_handler as chh
+    real = chh._entry_and_seal
 
     def flaky(**kw):
         if kw["code"] == "b38_bb":
             raise OSError("disk")
         return real(**kw)
-    monkeypatch.setattr(cb, "answer_live", flaky)
-    out = _cmd(env, "all", _m16(env), "1")
-    assert "сбой на строке b38_bb" in out and "подписано 1 из 3" in out and len(_seals(env)) == 1
+    monkeypatch.setattr(chh, "_entry_and_seal", flaky)
+    m = _m16(env)
+    out = _cmd(env, "all", m, "1")
+    assert "сбой" in out and "печатей этого пакета нет" in out and _seals(env) == []
+    monkeypatch.setattr(chh, "_entry_and_seal", real)
+    assert "подписан целиком" in _cmd(env, "all", m, "1") and len(_seals(env)) == 3

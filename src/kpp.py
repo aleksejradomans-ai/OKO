@@ -98,7 +98,8 @@ DDL = (
     """CREATE TABLE IF NOT EXISTS nonce (ref TEXT PRIMARY KEY CHECK (length(ref) = 64), block TEXT NOT NULL,
        action TEXT NOT NULL, pkg_sha16 TEXT NOT NULL, req_sha16 TEXT NOT NULL, issued_at REAL NOT NULL,
        expires_at REAL NOT NULL, chat_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0,
-       state TEXT NOT NULL, boot_id TEXT NOT NULL, word_until REAL, canon_sha256 TEXT NOT NULL, msg_id INTEGER)""",
+       state TEXT NOT NULL, boot_id TEXT NOT NULL, word_until REAL, canon_sha256 TEXT NOT NULL, msg_id INTEGER,
+       data_sha16 TEXT NOT NULL DEFAULT '')""",
     """CREATE TABLE IF NOT EXISTS request (req_sha16 TEXT NOT NULL, block TEXT NOT NULL, action TEXT NOT NULL,
        boot_id TEXT NOT NULL, seen_at REAL NOT NULL, state TEXT NOT NULL, reissued INTEGER NOT NULL DEFAULT 0,
        PRIMARY KEY (req_sha16, block, action))""",
@@ -109,7 +110,7 @@ DDL = (
     """CREATE TABLE IF NOT EXISTS word (id INTEGER PRIMARY KEY CHECK (id = 1), fails INTEGER NOT NULL,
        locked INTEGER NOT NULL, since REAL)""",
 )
-SCHEMA = "kpp-v2"
+SCHEMA = "kpp-v3"                 # B39 LOW-7: nonce.data_sha16 (hash of the data files at the card)
 
 
 class KppUnavailable(RuntimeError):
@@ -431,49 +432,143 @@ def _data_files(d: Path, skip: set) -> dict:
     return out
 
 
+OUT_DIR = "out"                                     # B39 P-1e: output tray of a step inside the run copy
+OUT_ROOT = "_kpp_out"                               # ... moved after the step to <root>/_kpp_out/<block>/<action>_<ts>/
+
+
+def data_sha16(root: Path, block: str) -> str:
+    """B39 LOW-7 (audit B38): sha16 over the inert data files of the block folder (relative name + sha16), the request
+    files excluded (they have their own hash). Taken at the card, compared under the hold at the launch: a data file a
+    step reads (config.json, requirements.txt ...) changed after the card -> pkg_changed. Not part of pkg_sha16, so
+    the reports of a previous step do not break the REQUIRES chain."""
+    files = package_files(root, block) or {}
+    try:
+        data = _data_files(block_dir(root, block), {_key(Path(r)) for r in files})
+    except OSError:
+        return "unreadable"
+    rows = sorted((r, h) for r, h in data.items() if not is_report_name(Path(r).name))
+    return sha16_bytes(cs.canonical({"data": rows}))
+
+
+_REPORT_RE = re.compile(r"(^REQUEST_|^kpp_|^started_|^PROGRESS_|_report|_metrics|\.log$|\.flag$)", re.IGNORECASE)
+
+
+def is_report_name(name: str) -> bool:
+    """B39 LOW-7: data files that steps WRITE (reports, metrics, logs, flags, progress, the request itself) -- they may
+    change between card and launch and stay out of data_sha16; every other data file (config.json, requirements.txt,
+    lists ...) is an input of a step and is hashed."""
+    return bool(_REPORT_RE.search(str(name)))
+
+
+def _current_sid() -> Optional[str]:      # pragma: no cover -- Windows only
+    try:
+        out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=30,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        sid = out.strip().split(",")[-1].strip().strip('"')
+        return sid if sid.startswith("S-1-") else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def acl_argv(path: Path, sid: str) -> list:
+    """B39 P-1d (audit B38, Operator Q3=[1]): icacls arguments for the run copy -- no inherited entries, full control
+    only for the account of the bot (its SID) and SYSTEM."""
+    return ["icacls", str(path), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "/Q"]
+
+
+def protect_dir(path: Path) -> bool:
+    """Closes the folder to other accounts (Windows: icacls, see acl_argv). Elsewhere: mode 0700. -> success."""
+    if os.name == "nt":                               # pragma: no cover -- exercised on the Windows CI job / PC
+        sid = _current_sid()
+        if not sid:
+            return False
+        r = subprocess.run(acl_argv(path, sid), capture_output=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.returncode == 0
+    try:
+        os.chmod(path, 0o700)
+        return True
+    except OSError:
+        return False
+
+
+def _rmtree_force(path: Path) -> None:
+    """Removes a run copy whose code files are read-only (B39 P-1d)."""
+    import shutil
+    import stat
+
+    def _undo(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+    shutil.rmtree(path, onerror=_undo)
+
+
 def make_run_copy(block_d: Path, files: dict, base: Path) -> Optional[tuple]:
     """B38 P-1c: a fresh folder under base with ONLY the listed package bytes (re-hashed after the copy) plus copies of
-    the inert data files (reports a step may read). -> (run folder, {data rel: sha16}) | None (copy differs / error;
-    the folder is removed)."""
+    the inert data files (reports a step may read). B39 P-1d: the base and the copy are closed to other accounts BEFORE
+    anything is copied (protect_dir; failure -> no copy), the listed files are read-only in the copy; an empty output
+    tray out/ is created. Honest limit: a process of the SAME account can still add a file -- after_step turns that RED.
+    -> (run folder, {data rel: sha16}) | None (protection / copy failed; the folder is removed)."""
     import shutil
+    import stat
     import tempfile
     base = Path(base)
     base.mkdir(parents=True, exist_ok=True)
+    if not protect_dir(base):
+        return None
     run = Path(tempfile.mkdtemp(prefix="run_", dir=str(base)))
     try:
+        if not protect_dir(run):
+            raise OSError("run copy not protected")
         for rel, want in files.items():
             dst = run / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(block_d) / rel, dst)
             if sha16_file(dst) != want:
                 raise OSError("copy differs")
+            os.chmod(dst, stat.S_IREAD)
         data = _data_files(block_d, {_key(Path(r)) for r in files})
         for rel in data:
             dst = run / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(block_d) / rel, dst)
+        (run / OUT_DIR).mkdir(exist_ok=True)
         return run, data
     except OSError:
-        shutil.rmtree(run, ignore_errors=True)
+        _rmtree_force(run)
         return None
 
 
-def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_live) -> str:
-    """B38 P-1c: the perimeter once more AFTER the step. Copies back the new / changed inert data files of the run
-    copy (reports), then -> '' or 'pkg_changed' when: a foreign file / link appeared in the run copy, a listed file of
-    the run copy changed or vanished, or a foreign file / link appeared in the block folder during the step."""
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        Path(child).resolve().relative_to(Path(parent).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_live, out_dest: Optional[Path] = None) -> str:
+    """B38 P-1c + B39: the perimeter once more AFTER the step. Order (B39 LOW-8): 1 the block folder is checked first
+    -- a foreign file / link there -> pkg_changed and NOTHING is copied back; 2 the output tray out/ of the copy is moved
+    to out_dest (outside every block folder, never executed; any file type -- reports, pictures); 3 the copy without out/:
+    a foreign file / link, a listed file changed or gone -> pkg_changed; 4 only for a clean result the new / changed
+    inert data files go back into the block folder, each target resolved inside it. -> '' | 'pkg_changed'."""
     import shutil
     bad = ""
-    skip = {_key(Path(r)) for r in files}
-    try:
-        now = _data_files(run, skip)
-        for rel, h in now.items():
-            if data_before.get(rel) != h:
-                dst = Path(block_d) / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(run / rel, dst)
-    except OSError:
+    if foreign_exec(block_d, listed_live):
         bad = "pkg_changed"
+    tray = Path(run) / OUT_DIR
+    if out_dest is not None and tray.is_dir() and any(tray.iterdir()):
+        try:
+            Path(out_dest).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(tray), str(out_dest))
+        except OSError:
+            bad = "pkg_changed"
+    if tray.exists():
+        _rmtree_force(tray)
     if foreign_exec(run, [run / r for r in files]):
         bad = "pkg_changed"
     for rel, want in files.items():
@@ -482,9 +577,20 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
                 bad = "pkg_changed"
         except OSError:
             bad = "pkg_changed"
-    if foreign_exec(block_d, listed_live):
-        bad = "pkg_changed"
-    return bad
+    if bad:
+        return bad
+    skip = {_key(Path(r)) for r in files}
+    try:
+        for rel, h in _data_files(run, skip).items():
+            if data_before.get(rel) != h:
+                dst = Path(block_d) / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if not _inside(dst, block_d):             # B39 LOW-8: never write outside the block folder
+                    return "pkg_changed"
+                shutil.copyfile(run / rel, dst)
+    except OSError:
+        return "pkg_changed"
+    return ""
 
 
 class PackageHold:
@@ -669,6 +775,7 @@ def launch_env(environ) -> dict:
     for k in [k for k in env if k.upper() == "PATH"]:
         env[k] = os.pathsep.join(x for x in env[k].split(os.pathsep) if x and os.path.isabs(x.strip('"')))
     env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"            # B39 P-1e: no __pycache__ in the run copy (no false pkg_changed)
     return env
 
 
@@ -886,9 +993,10 @@ class Kpp:
             con.execute("INSERT OR REPLACE INTO request VALUES (?, ?, ?, ?, ?, 'carded', ?)",
                         (req16, block, action, self.boot_id, now, reissued))
         con.execute("INSERT INTO nonce (ref, block, action, pkg_sha16, req_sha16, issued_at, expires_at, chat_id, "
-                    "owner_id, used, state, boot_id, canon_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'issued', ?, ?)",
+                    "owner_id, used, state, boot_id, canon_sha256, data_sha16) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'issued', ?, ?, ?)",
                     (nonce_ref(nonce), block, action, pkg, req16, now, now + NONCE_TTL_S, owner_id, owner_id,
-                     self.boot_id, canon_sha256(action, block)))
+                     self.boot_id, canon_sha256(action, block), data_sha16(self.root, block)))
         con.execute("COMMIT")
         return Card(nonce, block, action, pkg, owner_id, card_text(block, action, pkg), canonical(action, block))
 
@@ -1103,6 +1211,16 @@ class Kpp:
             con.close()
         return len(r) == 1 and r[0][0] == d.block and r[0][1] == d.action and _canon_ok(d.action, d.block, r[0][2])
 
+    def _data16(self, ref16: str) -> Optional[str]:
+        """B39 LOW-7: data_sha16 stored with the pressed nonce; None when not exactly one pressed row."""
+        con = self._con()
+        try:
+            r = con.execute("SELECT data_sha16 FROM nonce WHERE substr(ref, 1, 16) = ? AND state = 'pressed'",
+                            (ref16,)).fetchall()
+        finally:
+            con.close()
+        return r[0][0] if len(r) == 1 else None
+
     def _req16(self, ref16: str) -> Optional[str]:
         """req_sha16 of the pressed nonce (B36 P-1 recheck at launch); None when not exactly one pressed row."""
         con = self._con()
@@ -1228,6 +1346,8 @@ class Kpp:
                 else:
                     try:
                         code = self._recheck(con, d.block, d.action, d.pkg_sha16, req16) or "ok"
+                        if code == "ok" and self._data16(d.ref16) != data_sha16(self.root, d.block):
+                            code = "pkg_changed"          # B39 LOW-7: a data file changed after the card
                         if code != "ok":
                             result, rc, out = "REFUSED", None, ""
                         else:
@@ -1239,6 +1359,8 @@ class Kpp:
                                 result, code, rc, out = "REFUSED", "pkg_changed", None, ""
                             else:
                                 run_dir, data_before = made
+                                out_dest = (self.root / OUT_ROOT / d.block /
+                                            f"{d.action.lower()}_{stamp}_{d.ref16[:8]}")
                                 code = "internal"
                                 try:
                                     rc, out = self.launcher(run_dir / sp.name, run_dir, log_path, LAUNCH_TIMEOUT_S)
@@ -1249,9 +1371,8 @@ class Kpp:
                                 except subprocess.TimeoutExpired:
                                     rc, out, code = None, "", "script_red"
                                 finally:
-                                    post = after_step(sp.parent, run_dir, files, data_before, held)
-                                    import shutil
-                                    shutil.rmtree(run_dir, ignore_errors=True)
+                                    post = after_step(sp.parent, run_dir, files, data_before, held, out_dest)
+                                    _rmtree_force(run_dir)
                     finally:
                         hold.__exit__(None, None, None)
                 if rc is not None:

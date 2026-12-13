@@ -212,6 +212,10 @@ _ENV_FILE_RE = re.compile(r"GITHUB_ENV|GITHUB_PATH|GITHUB_OUTPUT|GITHUB_STATE", 
 _ENV_VAR_RE = re.compile(r"\b(PYTEST_ADDOPTS|PYTEST_PLUGINS|PYTEST_DISABLE_PLUGIN_AUTOLOAD|PYTHONPATH|PYTHONSTARTUP|"
                          r"PYTHONHOME|PYTHONSAFEPATH|PYTHONNOUSERSITE|PYTHONUSERBASE|PIP_[A-Z_]+|PYTHONWARNINGS)\b")
 _PIP_RE = re.compile(r"\bpip(3)?(\.exe)?\s+install\b|-m\s+pip\b|\buv\s+pip\b|\beasy_install\b|\bconda\s+install\b", re.I)
+# B39 Windows split slice 1 (Operator Q2=[1]): exactly ONE next install line is pre-accepted -- the pinned set plus
+# pytest-xdist (pinned in requirements.lock). The workflow keeps PIP_LINE; slice 2 (B40) makes the next line PIP_LINE and
+# empties PIP_LINE_NEXT. Any other install line stays red.
+PIP_LINE_NEXT = (PIP_LINE + " pytest-xdist",)
 
 
 def _env_rules(text: str) -> list:
@@ -228,7 +232,7 @@ def _env_rules(text: str) -> list:
         m = _ENV_VAR_RE.search(s)
         if m and m.group(1) != "PIP_DISABLE_PIP_VERSION_CHECK":
             probs.append(f"sets / names {m.group(1)} (changes pytest / python / pip of later steps): {s.strip()[:80]}")
-        if _PIP_RE.search(s) and s.strip() != PIP_LINE:
+        if _PIP_RE.search(s) and s.strip() != PIP_LINE and s.strip() not in PIP_LINE_NEXT:
             probs.append(f"package install line differs from the pinned set: {s.strip()[:80]}")
     conc = []
     lines = text.splitlines()
@@ -516,14 +520,19 @@ def render_pins(text: str) -> dict:
 # разрешал ровно один следующий текст шага сторожа (RUN_SHA_NEXT). B37 = срез 2: этот текст -- с
 # `--key-anchor "${{ vars.CONSENT_KEY_FP }}"` -- внесён в workflow + baseline, его хэш перенесён в PINS, RUN_SHA_NEXT пуст:
 # шаг сторожа без якоря снова красный; пустая переменная репозитория даёт `--key-anchor ""` -> anchor_empty -> красный.
-RUN_SHA_NEXT = {}
+# B39 (audit B37/B38 look-ahead, Operator Q2=[1] 12.12): Windows split, slice 1. pytest-windows 32:55 of 45 on a003faf;
+# the suite passes with 2 xdist workers (EXEC cloud 12.12: 8685 passed / 35 skipped / 21 xfailed, same as serial).
+# The workflow keeps the serial run (pytest-xdist is only installed, pinned in requirements.lock); exactly ONE next
+# text of the critical step "pytest src" of pytest-windows is pre-accepted: the same command with `-n 2`. Slice 2 (B40)
+# puts it into the workflow + baseline + PINS and empties RUN_SHA_NEXT. Every other text (-n 4, -n auto, linux) is red.
+RUN_SHA_NEXT = {("pytest-windows", "pytest src"): ("32c3f92b1e2558b416e36114d0068c3d01193f52f34314ff5f1d5e8eef8d68b8",)}
 # B36 CI-1 (audit B35; same two-slice way as K-1). Slice 1 (B36) pre-accepted only pytest-windows 45; B37 = slice 2:
 # the workflow is at 45, 45 is in PINS, TIMEOUT_NEXT is empty (30 and every other value are red again). The next change
 # of a job timeout needs a new slice 1 (a value in TIMEOUT_NEXT published first).
-# B38 CI-1L slice 1 (audit B37 look-ahead: pytest-linux 24:51 of 30 on a78ba8f): the workflow is NOT changed (linux
-# stays 30, pinned); exactly one next value is pre-accepted -- pytest-linux 45. Slice 2 (next block) puts 45 into the
-# workflow + baseline + PINS and empties TIMEOUT_NEXT again. Every other value / job stays red.
-TIMEOUT_NEXT = {"pytest-linux": ("45",)}
+# B38 CI-1L slice 1 (audit B37 look-ahead: pytest-linux 24:51 of 30 on a78ba8f) pre-accepted pytest-linux 45.
+# B39 = slice 2: the workflow runs pytest-linux at 45, 45 is in PINS, TIMEOUT_NEXT is empty again (30 and every other
+# value red). The next change of a job timeout needs a new slice 1.
+TIMEOUT_NEXT = {}
 PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
                                                            'if': 'always()',
                                                            'needs': ['pytest-windows', 'pytest-linux'],
@@ -668,7 +677,7 @@ PINS = {'.github/workflows/pytest.yml': {'jobs': {'control-map': {'env': {'PYTHO
                                                                        '"pytest_src.txt\\npytest_src.xml\\npytest_extra.txt\\npytest_extra.xml", '
                                                                        '"retention-days": "7"}',
                                                                        'actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f']],
-                                                            'timeout': '30'},
+                                                            'timeout': '45'},
                                            'pytest-windows': {'env': {'PIP_DISABLE_PIP_VERSION_CHECK': '1',
                                                                       'PYTHONIOENCODING': 'utf-8',
                                                                       'PYTHONUTF8': '1',

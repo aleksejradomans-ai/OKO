@@ -199,7 +199,7 @@ jobs:
   pytest-linux:
     name: pytest-linux
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: "1"

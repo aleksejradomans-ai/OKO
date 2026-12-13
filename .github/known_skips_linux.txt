@@ -1,3 +1,4 @@
+src.test_b36_kpp_hold::test_b39_p1_hold_denies_write_rename_delete_on_windows | Windows share modes (CreateFileW FILE_SHARE_READ) exist only on Windows
 src.test_sandbox_talk::test_real_journal_53_57_lamps_lines | журнал ТОЛК не найден (вне git)
 src.test_sandbox_talk::test_real_journal_58_125_router_and_92_125_etalons | журнал ТОЛК не найден (вне git)
 src.test_sandbox_talk::test_real_journal_58_73_blame_and_quote | журнал ТОЛК не найден (вне git)

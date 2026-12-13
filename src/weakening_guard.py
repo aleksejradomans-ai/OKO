@@ -67,6 +67,7 @@ GUARDED_FILES = ("pytest.ini", "docs/control_map.csv", "config/net_direct_regist
                  "tools/guard_mutation_smoke.py", "tools/impl_mutation_smoke.py",
                  # B34 (A1-A4): the new guard modules, the consent chain, the zones of the map, the key and the baseline
                  "src/map_body_guard.py", "src/workflow_guard.py", "src/consent_sig.py", "src/consent.py", "src/consent_handler.py",
+                 "src/integrity_manifest.py",                                    # B39 LOW-3
                  "tools/consent_lines.py", "tools/consent_sign.py", "tools/build_contour_guard.py", "docs/INVARIANTS.md",
                  ".github/consent_pub.txt", ".github/workflow_baseline.txt",
                  # B34 attempt 2 (review M2): the TV lock itself and every pass / read-path constant; pytest config files
@@ -74,7 +75,9 @@ GUARDED_FILES = ("pytest.ini", "docs/control_map.csv", "config/net_direct_regist
                  "setup.cfg", "pyproject.toml", "tox.ini",
                  # B34 attempt 3: the /consent command (Q1/Q7) and the AST tripwire with its pinned test sites
                  "src/consent_bot.py", "src/test_b34_tv_single_object.py")
-GUARDED_PREFIXES = (".github/workflows/", "tools/")     # B34 addendum 1 (R3): the whole tools/ directory
+# B39 LOW-3 (audits B36-B38): the integrity manifest certified itself -- security_tools/ and its verifier are guarded now,
+# so a changed manifest (or verifier) needs a signed consent line like any red-zone file.
+GUARDED_PREFIXES = (".github/workflows/", "tools/", "security_tools/")     # B34 addendum 1 (R3): the whole tools/ directory
 MAP_CSV = "docs/control_map.csv"
 MAP_MD = "docs/CONTROL_MAP.md"
 _PASS_RE = re.compile(r"^Статус по JUnit обеих платформ CI: PASS (\d+)\b", re.M)  # non-ascii-data: line of docs/CONTROL_MAP.md

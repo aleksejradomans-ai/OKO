@@ -801,7 +801,7 @@ def _review_wf_forms() -> dict:
      "xml_edit_via_python_no_literal": r1("      - name: control map (this platform)\n", "      - name: normalize\n        if: always()\n        shell: python\n        run: |\n          import pathlib\n          p = pathlib.Path('pytest_src.x' + 'ml'); p.write_text(p.read_text().replace('<failure', '<skipped'))\n\n      - name: control map (this platform)\n"),
      "local_composite_action": r1("      - name: control map (this platform)\n","      - uses: ./.github/actions/fix\n\n      - name: control map (this platform)\n"),
      "triggers_never_run": r1("    branches: ['ci/**']","    branches: ['ci/never-exists']"),
-     "rename_upload_step_and_make_new": r1("      - name: Upload test reports\n","      - name: Upload test reports\n").replace("timeout-minutes: 30","timeout-minutes: 1",1),
+     "rename_upload_step_and_make_new": r1("      - name: Upload test reports\n","      - name: Upload test reports\n").replace("timeout-minutes: 45","timeout-minutes: 1",1),  # B39: no job at 30 any more (linux 45)
      "job_if_false": r1("    name: pytest-linux\n","    name: pytest-linux\n    if: false\n"),
      "py_test_alias_binary": r1(WIN_PT, WIN_PT.replace("python -m pytest src","py.test src")),
      "python_m_pytest_with_pipe_exit": r1(WIN_PT, WIN_PT.replace("2>&1\n","2>&1 & ver > nul\n",1)),

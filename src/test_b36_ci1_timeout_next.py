@@ -51,8 +51,9 @@ def test_b36_ci1_linux_45_stays_red():
 
 
 def test_b36_ci1_next_is_exactly_one_value_for_one_job():
-    """B37 slice 2 spent the windows value; B38 CI-1L slice 1 pre-accepts exactly one value for one job: linux 45."""
-    assert wg.TIMEOUT_NEXT == {"pytest-linux": ("45",)}
+    """B37 slice 2 spent the windows value; B38 CI-1L slice 1 pre-accepted linux 45; B39 slice 2 spent it -- nothing is
+    pre-accepted any more."""
+    assert wg.TIMEOUT_NEXT == {}
 
 
 def test_b37_ci1_slice2_workflow_is_at_45_and_30_is_red_again():

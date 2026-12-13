@@ -106,14 +106,16 @@ FLAG = '--key-anchor "${{ vars.CONSENT_KEY_FP }}"'
 GUARD_LINE = "run: python tools/weakening_guard.py --base auto --head HEAD --collect --allow .github/test_weakening_allow.txt"
 
 
-def test_b36_k1_slice1_workflow_unchanged_and_slice2_form_pre_accepted():
-    """B37 = срез 2 (было: срез 1 B36 workflow не менял, PINS заранее принимали текст с якорем). Теперь workflow несёт
-    якорь из vars.CONSENT_KEY_FP в шаге сторожа обоих джобов, хэш этого текста в PINS, RUN_SHA_NEXT пуст: шаг без якоря
-    или с любым другим якорем -- красный и в семантике/структуре."""
+def test_b37_k1_slice2_anchor_in_both_guard_steps_and_nothing_pre_accepted_for_them():
+    """B37 = срез 2 K-1: workflow несёт якорь из vars.CONSENT_KEY_FP в шаге сторожа обоих джобов, хэш этого текста в
+    PINS; для шагов сторожа в RUN_SHA_NEXT ничего нет: шаг без якоря или с любым другим якорем -- красный и в
+    семантике/структуре. B39 (NOTE аудита B37/B38): прежнее имя test_b36_k1_slice1_... противоречило телу -- заменено;
+    RUN_SHA_NEXT теперь несёт только срез 1 разбивки Windows (шаг pytest src), не шаги сторожа."""
     text = WF.read_text(encoding="utf-8")
     assert text.count(GUARD_LINE + " " + FLAG + "\n") == 2                         # срез 2: оба джоба с якорем
     assert wfg.check_semantics(text) == []
-    assert wfg.RUN_SHA_NEXT == {}
+    assert set(wfg.RUN_SHA_NEXT) <= {("pytest-windows", "pytest src")}
+    assert not any("guard" in step for _job, step in wfg.RUN_SHA_NEXT)
     pins = wfg.PINS[".github/workflows/pytest.yml"]
     assert wfg.check_structure(text, pins) == []
     for bad in (GUARD_LINE, GUARD_LINE + " --key-anchor deadbeef", GUARD_LINE + " " + FLAG + " || true",
