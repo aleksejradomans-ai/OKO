@@ -538,7 +538,7 @@ def test_b34_a3_liar_budget_exhausted_refused(live_tv, book):
                 _vol(tv, 10)
         with pytest.raises(sigma_live.BypassRefused):
             _vol(tv, 10)
-    assert len(live_tv.calls) == p.budget == 2
+    assert len(live_tv.calls) == p.budget == 1                     # B41 R4: one send per pass
 
 
 def test_b34_a3_liar_expired_pass_refused(live_tv, book):
@@ -653,7 +653,7 @@ def test_b34_a3_one_pass_many_threads_budget_holds(live_tv, book):
         x.start()
     for x in th:
         x.join()
-    assert res.count("sent") == 2 and res.count("refused") == 4
+    assert res.count("sent") == p.budget == 1 and res.count("refused") == 5   # B41 R4: one send per pass
 
 
 def test_b34_a3_without_live_nothing_changes(monkeypatch):

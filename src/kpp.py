@@ -482,7 +482,12 @@ def data_sha16(root: Path, block: str) -> str:
 
 # B40 LOW-10 (Operator Q10=[1]): only service files of the KPP itself are recognised by name; a step input named
 # like a report (config_report.json, x_metrics.csv) is hashed, reports of steps are excluded by the journal above.
-_REPORT_RE = re.compile(r"(^REQUEST_|^kpp_(?!returned\.json$)|^started_|^PROGRESS_|\.flag$)", re.IGNORECASE)
+# B41 LOW-10a (audit B40, g4): EXACT shapes of the names the KPP and the block scripts write, not prefixes -- an input
+# kpp_settings.json / started.json / PROGRESS_notes.txt / x.flag is hashed like any other input.
+_REPORT_RE = re.compile(r"^(?:REQUEST_B\d{2}[a-z]?_[A-Z_]+\.json"          # request_name()
+                        r"|kpp_[a-z_]+_\d+(?:_\d{6})?\.log"                # launch log of Kpp.launch (_<stamp>)
+                        r"|started_[a-z0-9_]+_\d+(?:_\d{6})?\.flag"        # Write-LaunchFlag of the block scripts
+                        r"|PROGRESS_b\d{2}[a-z]?\.md)$", re.IGNORECASE)    # progress note of a block
 
 
 def is_report_name(name: str) -> bool:
@@ -606,6 +611,10 @@ def make_run_copy(block_d: Path, files: dict, base: Path, want_data16: Optional[
         data = _data_files(run, skip)                 # B40 P-1f: hashes of what the step will actually read
         if want_data16 is not None and data16_of(data, read_returned(run)) != want_data16:
             raise OSError("data copy differs from the card")
+        ret = read_returned(run)                      # B41 P-1g (b): the hashed inputs of the copy read-only like
+        for rel, h in data.items():                   # the package (same account: detection; the check is after_step)
+            if not is_report_name(Path(rel).name) and ret.get(rel) != h:
+                os.chmod(run / rel, stat.S_IREAD)
         (run / OUT_DIR).mkdir(exist_ok=True)
         return run, data
     except OSError:
@@ -654,8 +663,11 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
     skip = {_key(Path(r)) for r in files}
     back = {}
     try:
-        for rel, h in _data_files(run, skip).items():
-            if rel == RETURNED_JOURNAL:                   # B40 LOW-10: a step cannot write the journal of origin
+        now = _data_files(run, skip)
+        if input_changed(data_before, now, read_returned(run)):
+            return "pkg_changed"                          # B41 P-1g: an input of the card changed during the step
+        for rel, h in now.items():
+            if _key(Path(rel)) == _key(Path(RETURNED_JOURNAL)):   # B40 LOW-10 / B41 NOTE-10: no journal by any case
                 continue
             if data_before.get(rel) != h:
                 dst = Path(block_d) / rel
@@ -669,6 +681,22 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
     except OSError:
         return "pkg_changed"
     return ""
+
+
+def input_changed(before: dict, now: dict, returned: dict) -> list:
+    """B41 P-1g (audit B40, g5 / g6): the inputs of the card are the data files of the copy that data16_of hashes
+    (not a KPP service file, not a report returned unchanged by an earlier step). Such a file changed or gone in the
+    copy after the second check -- by the step or by anything else of the same account -- cannot be told apart from a
+    swap, so it is never returned as a report: the result is RED and nothing goes back. A step writes its output to
+    out/ or under a NEW name (returned and journaled as before); a report returned earlier may be rewritten.
+    -> sorted list of the changed inputs ([] = clean)."""
+    bad = []
+    for rel, h in before.items():
+        if is_report_name(Path(rel).name) or returned.get(rel) == h:
+            continue
+        if now.get(rel) != h:
+            bad.append(rel)
+    return sorted(bad)
 
 
 def _receipt_path(out_dest: Path) -> Path:

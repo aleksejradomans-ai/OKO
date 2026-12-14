@@ -387,6 +387,64 @@ def send_wol(mac: str, host: str | None, repeats: int = 5, gap_s: float = 1.0) -
     return sent
 
 
+def _api_path(url: str) -> str:
+    """B41 K-3: the API path of a request URL for sigma_live.check_write ("audio/volume" for https://h:p/6/audio/volume).
+    A URL outside /<API_VERSION>/ or with a query / fragment is returned whole -- no pass can fit it (refused at live)."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url))
+    except ValueError:
+        return str(url)
+    pre = f"/{API_VERSION}/"
+    if u.query or u.fragment or not u.path.startswith(pre):
+        return str(url)
+    return u.path[len(pre):]
+
+
+class _GatedSession:
+    """B41 K-3 (audit B34b / B36, Operator R1=1): the HTTP session of a TVClient. Its request() itself calls
+    sigma_live.check_write before any bytes, so a holder that reaches the session (tv._session.request) meets the same
+    gate as TVClient._request; the credentials of the pair live only here and are added to every request (an auth=
+    of the caller is replaced). Nothing else of the wrapped session is exposed. Honest limit (review M3): code inside
+    the process can still reach the wrapped object through gc / closures -- the real lock is a separate process."""
+    __slots__ = ("_raw", "_cred")
+
+    def __getattribute__(self, name: str):
+        if name in ("_raw", "_cred", "__dict__"):       # the wrapped session and the pair are not handed out
+            raise AttributeError(f"TV session: {name} is not exposed")
+        return object.__getattribute__(self, name)
+
+    def __init__(self, raw: Any, cred: Any) -> None:
+        object.__setattr__(self, "_raw", raw)
+        object.__setattr__(self, "_cred", cred)
+
+    def request(self, method: str, url: str, json: Any = None, **kw: Any):
+        import sigma_live
+        sigma_live.check_write(method, _api_path(url), json)
+        kw.pop("auth", None)
+        return object.__getattribute__(self, "_raw").request(method, url, json=json,
+                                                             auth=object.__getattribute__(self, "_cred"), **kw)
+
+    def __getattr__(self, name: str):
+        raise AttributeError(f"TV session: {name} is not exposed")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("TV session is read-only")
+
+    def __repr__(self) -> str:
+        return "<TV session>"
+
+
+def _at_home() -> bool:
+    """B41 TS-8: the PC is in the home network (net_context: gateway fingerprint marked home). Any failure -> False."""
+    try:
+        import net_context
+        fp = net_context.fingerprint()
+        return bool(fp) and net_context.is_home(net_context.load_state(), fp["key"])
+    except Exception:  # noqa: BLE001 -- unknown network = not home: no search by MAC (fail closed)
+        return False
+
+
 class TVClient:
     """Тонкая обёртка над API v6. Без состояния, кроме сессии и пары."""
 
@@ -400,18 +458,21 @@ class TVClient:
         session: Any | None = None,
         mac: str | None = None,
         finder: Any | None = None,
+        home: Any | None = None,
     ) -> None:
         if not host:
             raise ValueError("host пуст: задайте TV_HOST в .env")
         self.host = host
         self.mac = mac or None             # без MAC поиск выключен (так и в старых тестах)
         self._finder = finder or find_host
+        self._home = home or _at_home      # B41 TS-8: search by MAC only in the home network
         self._searched = False
         self.moved_from: str | None = None  # был другой адрес — сообщить человеку
         self.port = int(port)
         self.timeout = float(timeout)
-        self._auth = HTTPDigestAuth(username, password)
-        self._session = session if session is not None else requests.Session()
+        # B41 K-3: the pair and the raw session only inside the gated session (no _auth attribute any more)
+        self._session = _GatedSession(session if session is not None else requests.Session(),
+                                      HTTPDigestAuth(username, password))
 
     # --- служебное ---
 
@@ -429,6 +490,9 @@ class TVClient:
         if not self.mac or self._searched:
             return False
         self._searched = True
+        if not self._home():                # B41 TS-8: never sweep / switch to a device of a foreign network
+            logger.warning("[TV] поиск по MAC: сеть не домашняя -- адрес ТВ не меняется (был %s)", self.host)
+            return False
         ip = self._finder(self.mac, exclude=self.host)
         if not ip or not port_open(ip, self.port):
             logger.warning("[TV] поиск по MAC: телевизор не найден в сети ПК (был %s)", self.host)
@@ -439,12 +503,11 @@ class TVClient:
         return True
 
     def _request(self, method: str, path: str, payload: Any | None):
-        import sigma_live                  # B34 A3: OKO_SIGMA_LIVE=1 -> every write needs the gate's one-shot pass
-        sigma_live.check_write(method, path, payload, getattr(self, "_last_reads", None))
+        # B34 A3 / B41 K-3: OKO_SIGMA_LIVE=1 -> every write needs the gate's one-shot pass; the check is made by the
+        # gated session itself (one point, also for a holder of tv._session), before any bytes
         url = self.url(path)
         logger.debug("[TV] %s %s", method, url)
-        return self._session.request(method, url, json=payload, auth=self._auth,
-                                     timeout=self.timeout, verify=False)
+        return self._session.request(method, url, json=payload, timeout=self.timeout, verify=False)
 
     def _call(self, method: str, path: str, payload: Any | None = None, want_json: bool | None = None) -> Any:
         try:

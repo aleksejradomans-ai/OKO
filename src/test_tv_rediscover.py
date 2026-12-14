@@ -48,7 +48,7 @@ def isolate(monkeypatch, tmp_path):
 
 
 def client(session, finder, mac=MAC):
-    return C.TVClient("198.51.100.41", "u", "p", session=session, mac=mac, finder=finder)
+    return C.TVClient("198.51.100.41", "u", "p", session=session, mac=mac, finder=finder, home=lambda: True)
 
 
 def test_parse_arp_and_find_skips_old_address():

@@ -539,7 +539,7 @@ def test_repo_map_structure_symbols_codes_and_generated_map(tmp_path, capsys):
 
 def test_repo_map_has_every_evidence_counted_honestly():
     rows = _repo_rows()
-    assert len(rows) == 21 and all(r["evidence"] in V.EVIDENCE for r in rows)
+    assert len(rows) == 23 and all(r["evidence"] in V.EVIDENCE for r in rows)        # B41 R8: + INV-22, INV-23
     for r in rows:
         if r["evidence"] == "manual":
             assert not r["tests"] and r["known_gap"]

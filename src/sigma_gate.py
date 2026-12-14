@@ -108,7 +108,13 @@ CARRY_MAX = 8                                # сбоев after(), перено�
 
 
 def live_enabled() -> bool:
-    return os.getenv(LIVE_ENV, "").strip() == "1"
+    """B41: one body of the flag rule -- sigma_live.live (also read by tv_bot_handler._live_flag and the bridges).
+    The module not importable -> True (fail closed: the gate acts as live)."""
+    try:
+        import sigma_live
+    except ImportError:
+        return True
+    return sigma_live.live()
 
 
 def _now_ms() -> int:
@@ -167,8 +173,8 @@ class Verdict:
 # / reused / expired / other write kind -> a reason (the client refuses, 0 bytes). The courier (tv_bot_handler) only
 # carries the sealed pass; it cannot make one.
 PASS_TTL_S = 5.0
-PASS_RETRY = 2                                   # the ONE named write may be sent at most twice (one transport retry
-                                                 # after a rediscovery); the write is absolute, a repeat is the same value
+PASS_RETRY = 1                                   # B41 (Operator R4=1): the ONE named write is sent at most once; a
+                                                 # retry after a rediscovery of the TV needs a new decision of the gate
 
 
 @dataclass(frozen=True)

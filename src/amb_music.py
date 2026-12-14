@@ -543,13 +543,44 @@ def _drain(b) -> int:
     return n
 
 
+class LampsClosed(PermissionError):
+    """B41 (Operator R5=1): запись в лампы запрещена -- боевой Σ (OKO_SIGMA_LIVE=1 в окружении или в .env) или рубильник
+    KILL (<data>/net/KILL). Пропуска Σ у ламп нет (нет spec), поэтому в боевом режиме лампы молчат совсем."""
+
+    def __init__(self, why: str):
+        self.why = why
+        super().__init__(f"лампы: запись запрещена ({why}). Ничего не отправлено.")
+
+
+def _kill_file() -> Path:
+    import net_gateway
+    return Path(net_gateway.default_data_dir()) / "net" / "KILL"
+
+
+def lamps_closed(env_file: Any = None, kill_file: Any = None) -> str:
+    """B41 R5: причина запрета записи в лампы или "" (можно). Флаг -- то же правило, что у моста ТВ (sigma_live.live_now
+    с файлом .env); KILL -- файл-рубильник сетевого шлюза. Любой сбой проверки -> запрет (fail-closed)."""
+    try:
+        import sigma_live
+        if sigma_live.live_now(ENV_FILE if env_file is None else env_file):
+            return "боевой Σ"
+        if Path(_kill_file() if kill_file is None else kill_file).exists():
+            return "рубильник KILL"
+        return ""
+    except Exception as e:  # noqa: BLE001 -- не смогли проверить: молчим
+        return f"проверка не удалась ({type(e).__name__})"
+
+
 class LampOut:
     """Отправка в лампы: поток на лампу, «последний кадр побеждает», выполнено -- только по ответу лампы.
     Сбой лампы не трогает ни ТВ, ни другие лампы; через LAMP_RETRY_S -- новое соединение."""
 
     def __init__(self, lamps: list[dict], factory: Callable[[dict], Any] = _tuya_factory, gap: float = LAMP_GAP_S,
-                 retry: float = LAMP_RETRY_S, check: float = LAMP_CHECK_S):
+                 retry: float = LAMP_RETRY_S, check: float = LAMP_CHECK_S,
+                 closed: Callable[[], str] = lamps_closed):
         self.lamps, self.factory, self.gap, self.retry, self.check = lamps, factory, gap, retry, check
+        self.closed = closed                                # B41 R5: проверка перед КАЖДОЙ записью в лампу
+        self.refused = ""                                   # причина, по которой лампы замолчали (для статуса)
         self.fast = 0                                       # кадров без ожидания ответа (nowait)
         self.want: dict[int, str] = {}
         self.ok: dict[int, bool] = {d["pos"]: False for d in lamps}
@@ -589,11 +620,19 @@ class LampOut:
                 self.prev[d["pos"]] = {k: st["dps"][k] for k in ("20", "21", "22", "23", "24") if k in st["dps"]}
         return b
 
+    def _write(self, b, method: str, *a, **kw):
+        """B41 R5: ЕДИНСТВЕННАЯ точка записи в лампу (set_value / set_multiple_values) -- сначала флаг Σ и KILL."""
+        why = self.closed()
+        if why:
+            self.refused = why
+            raise LampsClosed(why)
+        return getattr(b, method)(*a, **kw)
+
     def _send(self, b, pos: int, dp: str, val: str, confirm: bool):
         """Один кадр. confirm -- ждать подтверждения (контрольный кадр), иначе nowait. Ответ: принят? (nowait -- True,
         если сокет не вернул ошибку)."""
         if not confirm:
-            r = b.set_value(dp, val, nowait=True)
+            r = self._write(b, "set_value", dp, val, nowait=True)
             if isinstance(r, dict) and ("Error" in r or "Err" in r):
                 raise OSError("кадр не отправлен")
             self.fast += 1
@@ -603,7 +642,7 @@ class LampOut:
         t0 = time.monotonic()
         _tmo(b, LAMP_CHECK_TIMEOUT_S)
         try:
-            r = b.set_value(dp, val)
+            r = self._write(b, "set_value", dp, val)
         finally:
             _tmo(b, 2)
         ok = _confirmed(b, r)
@@ -638,7 +677,7 @@ class LampOut:
                     self.colour_dp.pop(pos, None)          # новое соединение -- снова канал музыки
                     bad, check_at = 0, 0.0                 # первый кадр соединения -- с подтверждением
                 if not colour_mode:
-                    if not _confirmed(b, b.set_value("21", "colour")):
+                    if not _confirmed(b, self._write(b, "set_value", "21", "colour")):
                         raise OSError("режим colour не подтверждён")
                     colour_mode = True
                 t0 = time.monotonic()
@@ -661,7 +700,7 @@ class LampOut:
                     dead = self.drops28.get(pos, 0) >= LAMP_DP28_DEAD
                     probing = dp == LAMP_DP_MUSIC and (dead or not self.dp28_seen.get(pos))
                     if probing and bad >= LAMP_DP28_PROBE:      # канал музыки у лампы так и не ответил
-                        if not _confirmed(b, b.set_value(LAMP_DP_COLOUR, target)):
+                        if not _confirmed(b, self._write(b, "set_value", LAMP_DP_COLOUR, target)):
                             raise OSError("цвет не подтверждён")
                         self.colour_dp[pos] = LAMP_DP_COLOUR
                         self.dp28_at[pos] = time.monotonic() + LAMP_DP28_RETRY_S
@@ -678,6 +717,9 @@ class LampOut:
                 if confirm:
                     check_at = sent_at + self.check
                 self.sent += 1
+            except LampsClosed:                            # B41 R5: боевой Σ / KILL -- поток лампы молчит до конца
+                self.ok[pos] = False
+                break
             except Exception:  # noqa: BLE001 - лампа недоступна: не мешаем остальным, переподключимся
                 self.fails += 1
                 self.ok[pos] = False
@@ -708,6 +750,10 @@ class LampOut:
             th.join(3)
         if not restore:
             return ""
+        why = self.closed()                                 # B41 R5: возврат света -- тоже запись в лампы
+        if why:
+            self.refused = why
+            return f"лампы: прежний свет не возвращён -- запись запрещена ({why})"
         done = 0
         for d in self.lamps:
             was = self.prev.get(d["pos"])
@@ -717,11 +763,13 @@ class LampOut:
                 b = self.factory(d)
                 rest = {k: v for k, v in was.items() if k != "21"}
                 if rest:
-                    b.set_multiple_values(rest)
+                    self._write(b, "set_multiple_values", rest)
                     time.sleep(0.3)
                 if "21" in was:
-                    b.set_value("21", was["21"])     # режим ПОСЛЕДНИМ (09.11 11:53)
+                    self._write(b, "set_value", "21", was["21"])     # режим ПОСЛЕДНИМ (09.11 11:53)
                 done += 1
+            except LampsClosed:                            # B41 R5: запрет пришёл посреди возврата -- дальше молчим
+                break
             except Exception:  # noqa: BLE001
                 pass
         return f"лампам вернул прежний свет: {done}/{len(self.lamps)}"

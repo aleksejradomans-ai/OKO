@@ -191,22 +191,23 @@ _FILE_CACHE: dict = {}
 
 
 def file_flag(env_file) -> bool:
-    """OKO_SIGMA_LIVE=1 в файле .env (последнее присваивание). Нет файла -- False; не читается -- True (fail-closed)."""
+    """OKO_SIGMA_LIVE=1 в файле .env (последнее присваивание). Нет файла -- False; не читается -- True (fail-closed).
+    B41 (selfrun B41, класс C-4): решение о флаге никогда не берётся из кэша, ключ которого не покрывает содержимое --
+    файл читается при каждом вызове, кэшируется только разбор, ключ = (путь, sha256 байтов). Правка того же размера в
+    пределах разрешения mtime (две записи за один тик NTFS) больше не даёт старого ответа."""
+    import hashlib
     from pathlib import Path
     f = Path(env_file)
     try:
-        st = f.stat()
+        raw = f.read_bytes()
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    key = (str(f), st.st_mtime_ns, st.st_size)
+    key = (str(f), hashlib.sha256(raw).hexdigest())
     if key in _FILE_CACHE:
         return _FILE_CACHE[key]
-    try:
-        text = f.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return True
+    text = raw.decode("utf-8-sig", errors="replace")
     val = ""
     for ln in text.splitlines():
         s = ln.strip()
@@ -224,8 +225,20 @@ def live_now(env_file=None) -> bool:
     return live() or (env_file is not None and file_flag(env_file))
 
 
+# B41 K-3: the one private name a holder of the guarded client may use -- the transport call of the bridge
+# (amb_music: tv._call(...) for ambilight/processed and ambilight/cached); it is wrapped by the flag check like any method.
+GUARDED_PRIVATE = frozenset({"_call"})
+
+
 class Guarded:
     """Клиент ТВ пути мимо шлюза: перед КАЖДЫМ вызовом метода -- проверка боевого режима (ревизор G5)."""
+
+    __slots__ = ("_client", "_path", "_env_file")   # B41 K-3: no __dict__; the slots are closed below
+
+    def __getattribute__(self, name: str):
+        if name in ("_client", "_path", "_env_file", "__dict__"):    # B41 K-3: the raw client is not handed out
+            raise AttributeError(f"{name}: not available through the guarded TV client")
+        return object.__getattribute__(self, name)
 
     def __init__(self, client: Any, path: str, env_file=None):
         object.__setattr__(self, "_client", client)
@@ -233,6 +246,8 @@ class Guarded:
         object.__setattr__(self, "_env_file", env_file)
 
     def __getattr__(self, name: str):
+        if name.startswith("_") and name not in GUARDED_PRIVATE:   # B41 K-3: no internals (session, pair, finder)
+            raise AttributeError(f"{name}: not available through the guarded TV client")
         attr = getattr(object.__getattribute__(self, "_client"), name)
         if not callable(attr):
             return attr

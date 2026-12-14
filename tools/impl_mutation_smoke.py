@@ -36,7 +36,8 @@ MUTANTS = [
      "_Pending(command, now + CONFIRM_TTL_S * 1000)", [],
      ["src/test_tv_bot_handler.py::test_expired_confirmation_is_not_executed",
       "src/test_tv_bot_handler.py::test_expired_then_new_command_runs"]),
-    ("sigma_live_enabled_false", "src/sigma_gate.py", 'return os.getenv(LIVE_ENV, "").strip() == "1"', "return False",
+    # B41: the gate flag delegates to the ONE body sigma_live.live; the mutant cuts that delegation
+    ("sigma_live_enabled_false", "src/sigma_gate.py", "    return sigma_live.live()", "    return False",
      ["INV-10", "INV-05"], []),
     ("host_without_admin_check", "src/host_only.py", "if hid is None or hid not in _admins(cfg):", "if hid is None:",
      ["INV-07"], []),

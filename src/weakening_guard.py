@@ -74,7 +74,10 @@ GUARDED_FILES = ("pytest.ini", "docs/control_map.csv", "config/net_direct_regist
                  "src/sigma_gate.py", "src/sigma_live.py", "src/tv_control.py", "src/tv_bot_handler.py",
                  "setup.cfg", "pyproject.toml", "tox.ini",
                  # B34 attempt 3: the /consent command (Q1/Q7) and the AST tripwire with its pinned test sites
-                 "src/consent_bot.py", "src/test_b34_tv_single_object.py")
+                 "src/consent_bot.py", "src/test_b34_tv_single_object.py",
+                 # B41 K-4 (audit B34b, M5): the thresholds of the gate (sigma_gate.DEFAULT_PARAMS) -- a weaker
+                 # Theta / MANUAL value in this file needs a signed consent line like the gate code
+                 "config/sigma_params.json")
 # B39 LOW-3 (audits B36-B38): the integrity manifest certified itself -- security_tools/ and its verifier are guarded now,
 # so a changed manifest (or verifier) needs a signed consent line like any red-zone file.
 GUARDED_PREFIXES = (".github/workflows/", "tools/", "security_tools/")     # B34 addendum 1 (R3): the whole tools/ directory

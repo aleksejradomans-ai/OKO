@@ -86,7 +86,7 @@ def test_b40_p1f_launch_passes_the_card_hash_to_the_copy(env, monkeypatch):
 # --------------------------------------------------------------------------------------- LOW-10
 @pytest.mark.parametrize("name,service", [("REQUEST_B35_RUN.json", True), ("kpp_selfrun_1.log", True),
                                           ("started_run_b35_1.flag", True), ("PROGRESS_b35.md", True),
-                                          ("x.flag", True), ("kpp_returned.json", False),
+                                          ("x.flag", False), ("kpp_returned.json", False),
                                           ("config_report.json", False), ("x_metrics.csv", False),
                                           ("run_b35_report.txt", False), ("k.log", False), ("config.json", False)])
 def test_b40_low10_only_kpp_service_files_are_recognised_by_name(name, service):
