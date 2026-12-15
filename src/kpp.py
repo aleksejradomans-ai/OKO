@@ -455,6 +455,31 @@ def read_returned(block_d: Path) -> dict:
     return {str(k): str(v) for k, v in files.items() if isinstance(k, str) and isinstance(v, str)}
 
 
+def returned_checked(run: Path, data: dict) -> dict:
+    """B42 P-1h (audit B41): the journal of origin as the CARD saw it. Parsed from the copy only if a journal file was
+    among the checked data files of the copy (data = {rel: sha16} hashed by make_run_copy against the card) AND its
+    bytes still have that sha16 now; anything else -- no journal at the check, a journal planted or changed since --
+    -> {} (nothing counts as returned: every input is compared, the strict side)."""
+    rel = next((r for r in data if _key(Path(r)) == _key(Path(RETURNED_JOURNAL))), None)
+    if rel is None:
+        return {}
+    raw_path = Path(run) / rel
+    try:
+        raw = raw_path.read_bytes()
+    except OSError:
+        return {}
+    if sha16_bytes(raw) != data[rel]:
+        return {}
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {}
+    files = obj.get("files") if isinstance(obj, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {str(k): str(v) for k, v in files.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 def data16_of(data: dict, returned: dict) -> str:
     """B39 LOW-7 + B40 LOW-10: sha16 over {rel: sha16} of inert data files without the service files (is_report_name)
     and without the files after_step returned UNCHANGED (rel listed in the journal with the same sha16). A returned
@@ -630,12 +655,17 @@ def _inside(child: Path, parent: Path) -> bool:
         return False
 
 
-def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_live, out_dest: Optional[Path] = None) -> str:
+def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_live, out_dest: Optional[Path] = None,
+               returned_before: Optional[dict] = None) -> str:
     """B38 P-1c + B39: the perimeter once more AFTER the step. Order (B39 LOW-8): 1 the block folder is checked first
     -- a foreign file / link there -> pkg_changed and NOTHING is copied back; 2 the output tray out/ of the copy is moved
     to out_dest (outside every block folder, never executed; any file type -- reports, pictures); 3 the copy without out/:
     a foreign file / link, a listed file changed or gone -> pkg_changed; 4 only for a clean result the new / changed
-    inert data files go back into the block folder, each target resolved inside it. -> '' | 'pkg_changed'."""
+    inert data files go back into the block folder, each target resolved inside it. -> '' | 'pkg_changed'.
+    B42 P-1h (audit B41): what counts as "returned earlier" is decided ONLY from returned_before -- the journal parsed
+    from the copy BEFORE the step (bytes checked against the card by make_run_copy) -- never from the copy after the
+    step (the step or anything of the same account may have written it). None (direct callers): the journal of the
+    BLOCK folder, never the copy. The journal written back = returned_before + the files returned now."""
     import shutil
     bad = ""
     if foreign_exec(block_d, listed_live):
@@ -662,9 +692,10 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
         return bad
     skip = {_key(Path(r)) for r in files}
     back = {}
+    prior = dict(read_returned(block_d) if returned_before is None else returned_before)   # B42 P-1h: never the copy
     try:
         now = _data_files(run, skip)
-        if input_changed(data_before, now, read_returned(run)):
+        if input_changed(data_before, now, prior):
             return "pkg_changed"                          # B41 P-1g: an input of the card changed during the step
         for rel, h in now.items():
             if _key(Path(rel)) == _key(Path(RETURNED_JOURNAL)):   # B40 LOW-10 / B41 NOTE-10: no journal by any case
@@ -677,7 +708,7 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
                 shutil.copyfile(run / rel, dst)
                 back[rel] = h
         if back:
-            write_returned(block_d, back)
+            write_returned(block_d, back, prior)
     except OSError:
         return "pkg_changed"
     return ""
@@ -764,9 +795,10 @@ def prune_out(out_root: Path, now: float, keep_days: int = KPP_OUT_KEEP_DAYS) ->
     return res
 
 
-def write_returned(block_d: Path, back: dict) -> None:
-    """B40 LOW-10: merges {rel: sha16} of the files just returned into kpp_returned.json (atomic replace)."""
-    files = read_returned(block_d)
+def write_returned(block_d: Path, back: dict, prior: Optional[dict] = None) -> None:
+    """B40 LOW-10: merges {rel: sha16} of the files just returned into kpp_returned.json (atomic replace). B42 P-1h:
+    prior = the journal as checked before the step (after_step); a journal file written meanwhile is not merged."""
+    files = dict(read_returned(block_d) if prior is None else prior)
     files.update(back)
     path = Path(block_d) / RETURNED_JOURNAL
     tmp = path.with_name(path.name + ".tmp")
@@ -1543,6 +1575,7 @@ class Kpp:
                                 result, code, rc, out = "REFUSED", "pkg_changed", None, ""
                             else:
                                 run_dir, data_before = made
+                                returned_before = returned_checked(run_dir, data_before)   # B42 P-1h: before the step
                                 out_dest = (self.root / OUT_ROOT / d.block /
                                             f"{d.action.lower()}_{stamp}_{d.ref16[:8]}")
                                 code = "internal"
@@ -1555,7 +1588,8 @@ class Kpp:
                                 except subprocess.TimeoutExpired:
                                     rc, out, code = None, "", "script_red"
                                 finally:
-                                    post = after_step(sp.parent, run_dir, files, data_before, held, out_dest)
+                                    post = after_step(sp.parent, run_dir, files, data_before, held, out_dest,
+                                                      returned_before)
                                     _rmtree_force(run_dir)
                                     self.out_pruned = prune_out(self.root / OUT_ROOT, time.time())   # B40 NOTE-6
                     finally:

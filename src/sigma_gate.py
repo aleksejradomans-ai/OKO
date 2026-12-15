@@ -279,9 +279,9 @@ def _pass_book():
                 return "pass_expired"
             if tuple(spec) not in p.specs:
                 return "pass_for_another_write"
-            if e[0] <= 0:
-                book.pop(p.nonce, None)
-                return "pass_used_or_unknown"
+            if e[0] <= 0:                               # B42 NOTE-20: the budget is spent (PASS_RETRY = 1) -- a
+                book.pop(p.nonce, None)                 # repeat of the SAME write is refused under its own name
+                return "retry_needs_new_pass"
             e[0] -= 1
         return None
 
@@ -827,11 +827,25 @@ _GATES: dict = {}
 _GATES_LOCK = threading.Lock()
 
 
+def params_path_now() -> Path:
+    """B42 NOTE-17 (audit B41): the thresholds of a LIVE gate come only from the guarded file config/sigma_params.json
+    (K-4, GUARDED_FILES); OKO_SIGMA_PARAMS_PATH moves them only in shadow mode (tests, calibration). At live an
+    override is logged and ignored -- an environment variable cannot take the thresholds out from under the guard."""
+    env = os.getenv(PARAMS_ENV, "").strip()
+    if not env:
+        return DEFAULT_PARAMS
+    if live_enabled():
+        if Path(env).resolve() != DEFAULT_PARAMS.resolve():
+            logger.warning("[SIGMA] %s ignored at live: thresholds only from the guarded params file", PARAMS_ENV)
+        return DEFAULT_PARAMS
+    return Path(env)
+
+
 def get_gate(journal_path: Path) -> Gate:
     """Шлюз для текущих путей окружения (кэш по путям: тесты меняют окружение, служба -- нет)."""
     jp = Path(journal_path)
     sp = Path(os.getenv(STATE_ENV, "").strip() or jp.with_name(STATE_NAME))
-    pp = Path(os.getenv(PARAMS_ENV, "").strip() or DEFAULT_PARAMS)
+    pp = params_path_now()
     key = (str(sp), str(pp), str(jp))
     with _GATES_LOCK:
         g = _GATES.get(key)

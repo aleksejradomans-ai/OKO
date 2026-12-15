@@ -95,9 +95,16 @@ async def dispatch(app, user_id: int, text: str, handlers: Dict[str, Callable[..
     msg.channel = "shell"
     try:                                            # B34 attempt 3 (D4): TV confirmations of this request = channel shell
         import tv_bot_handler
-        tv_bot_handler.CHANNEL.set("shell")
-    except Exception:  # noqa: BLE001 -- without the TV module there is no confirmation to bind
-        pass
+    except ImportError:                             # without the TV module there is no confirmation to bind
+        logger.info("[SHELL] TV module absent: no confirmation channel to bind")
+        tv_bot_handler = None
+    if tv_bot_handler is not None:
+        try:                                        # B42 П-9 (RECON B40): a failed binding is a refusal, not silence --
+            tv_bot_handler.CHANNEL.set("shell")     # a TV confirmation of this request must not count as Telegram
+        except Exception as e:  # noqa: BLE001 -- logged + refused
+            logger.warning("[SHELL] confirmation channel not bound (%s): request refused", type(e).__name__)
+            sink.append("Отказ: канал подтверждения окна не привязан — запрос не выполнен.")
+            return sink
     upd = _update(msg)
     touch = handlers.get("touch")
     if touch is not None:

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 49157867845 (sha 3bd8a205e470dd469e6a4ebac4bb3337ad1911d3) -->
-<testsuites name="pytest tests"><testsuite name="pytest" tests="430">
+<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 49398145360 (sha 93791e871a9d796a52379887847191db44027875) -->
+<testsuites name="pytest tests"><testsuite name="pytest" tests="441" cases_sha16="f2a8b08da0102528">
 <testcase classname="src.test_abstraction_layer" name="test_d1_guarded_decide_isolates_all_kernel_errors" />
 <testcase classname="src.test_abstraction_layer" name="test_M16_any_threshold_no_data_not_execute" />
 <testcase classname="src.test_abstraction_layer" name="test_contract_nan_input_never_execute" />
@@ -110,6 +110,11 @@
 <testcase classname="src.test_b33v2_sigma_single_point" name="test_b33v2_g4_liar_raw_cli_live_no_network[tv_snapshot-argv1]" />
 <testcase classname="src.test_b33v2_sigma_single_point" name="test_b33v2_g4_liar_raw_cli_live_no_network[tv_pair-argv2]" />
 <testcase classname="src.test_b33v2_sigma_single_point" name="test_b33v2_g4_liar_wol_probe_live_no_packet" />
+<testcase classname="src.test_b41_sigma_pass" name="test_b41_k3_liar_raw_session_request_meets_the_gate_at_live" />
+<testcase classname="src.test_b41_sigma_pass" name="test_b41_r4_one_pass_is_one_send" />
+<testcase classname="src.test_b41_sigma_pass" name="test_b41_r5_liar_lamps_refused_write_nothing_frames_or_restore" />
+<testcase classname="src.test_b41_sigma_pass" name="test_b41_ts8_liar_foreign_network_never_switches_the_tv_address" />
+<testcase classname="src.test_b41_sigma_pass" name="test_b41_k4_liar_weaker_threshold_is_a_red_finding" />
 <testcase classname="src.test_b06d2" name="test_d2_host_command_tail_not_executed[\u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0430 \u043a\u0440\u0430\u0441\u043d\u0430\u044f, \u0447\u0442\u043e \u0442\u0430\u043a\u043e\u0435 \u0441\u043e\u0437\u043d\u0430\u043d\u0438\u0435]" />
 <testcase classname="src.test_b06d2" name="test_d2_host_command_tail_not_executed[\u0447\u0442\u043e \u0442\u0430\u043a\u043e\u0435 \u0441\u043e\u0437\u043d\u0430\u043d\u0438\u0435 \u0438 \u0432\u043a\u043b\u044e\u0447\u0438 \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u043c\u0443\u0437\u044b\u043a\u0430]" />
 <testcase classname="src.test_b06d2" name="test_d2_host_command_tail_not_executed[\u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c 20, \u0442\u044b \u0436\u0438\u0432\u043e\u0439?]" />
@@ -376,6 +381,12 @@
 <testcase classname="src.test_b40_kpp_data" name="test_b40_p1f_liar_g3_copy_of_the_data_differs_from_the_card_is_refused" />
 <testcase classname="src.test_b40_kpp_data" name="test_b40_low10_liar_input_named_like_a_report_changed_after_the_card_is_refused" />
 <testcase classname="src.test_b40_kpp_data" name="test_b40_low10_liar_step_cannot_write_the_journal_of_origin" />
+<testcase classname="src.test_b41_kpp_p1g" name="test_b41_p1g_liar_g5_input_swapped_in_the_copy_after_the_check_is_red_and_not_returned" />
+<testcase classname="src.test_b41_kpp_p1g" name="test_b41_p1g_liar_g6_step_rewrites_its_input_is_red_and_the_block_keeps_the_card_bytes" />
+<testcase classname="src.test_b41_kpp_p1g" name="test_b41_p1g_liar_input_deleted_in_the_copy_is_red" />
+<testcase classname="src.test_b41_kpp_p1g" name="test_b41_low10a_liar_g4_kpp_settings_changed_after_the_card_is_refused" />
+<testcase classname="src.test_b41_kpp_p1g" name="test_b41_low12a_liar_dirty_result_returns_no_data_into_the_block_folder" />
+<testcase classname="src.test_b41_kpp_p1g" name="test_b41_note10_journal_name_in_another_case_is_never_returned" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_device_turn_every_saved_reply_is_tagged[\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438\u043b\u0438 \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c?-\u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u043d\u0430 7]" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_device_turn_every_saved_reply_is_tagged[\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438\u043b\u0438 \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c?-\u0443\u0431\u0430\u0432\u044c \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c]" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_device_turn_every_saved_reply_is_tagged[\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438\u043b\u0438 \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c?-\u043d\u0430 \u0434\u0435\u0441\u044f\u0442\u044c]" />

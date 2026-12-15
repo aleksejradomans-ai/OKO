@@ -401,25 +401,56 @@ def _api_path(url: str) -> str:
     return u.path[len(pre):]
 
 
+# B42 K-3a: keywords of _GatedSession.request besides json (auth is accepted and replaced by the pair)
+_WIRE_KW = frozenset({"timeout", "verify", "auth"})
+
+
+class WireRefused(PermissionError):
+    """B42 K-3a: a request of the TV session that would put on the wire something the gate did not check."""
+
+
+def _url_is(url: str, host: str, port: int) -> bool:
+    """B42 K-3a: https://<host>:<port>/<API_VERSION>/... of exactly this TV (no userinfo, explicit port)."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url))
+        return (u.scheme == "https" and u.username is None and u.password is None and u.hostname is not None
+                and u.hostname.lower() == str(host).lower() and u.port == int(port)
+                and u.path.startswith(f"/{API_VERSION}/"))
+    except (ValueError, TypeError):
+        return False
+
+
 class _GatedSession:
     """B41 K-3 (audit B34b / B36, Operator R1=1): the HTTP session of a TVClient. Its request() itself calls
     sigma_live.check_write before any bytes, so a holder that reaches the session (tv._session.request) meets the same
     gate as TVClient._request; the credentials of the pair live only here and are added to every request (an auth=
     of the caller is replaced). Nothing else of the wrapped session is exposed. Honest limit (review M3): code inside
-    the process can still reach the wrapped object through gc / closures -- the real lock is a separate process."""
-    __slots__ = ("_raw", "_cred")
+    the process can still reach the wrapped object through gc / closures -- the real lock is a separate process.
+    B42 K-3a (audit B41): what is checked is what goes on the wire -- only json= carries a body (data= / files= /
+    params= / headers= / any other keyword -> refused before any bytes), and the URL must name exactly the TV of the
+    client (https, the client's current host and port, path under /<API_VERSION>/), so a holder of the session cannot
+    send the gate-approved body to another host or another body to the TV."""
+    __slots__ = ("_raw", "_cred", "_addr")
 
     def __getattribute__(self, name: str):
-        if name in ("_raw", "_cred", "__dict__"):       # the wrapped session and the pair are not handed out
+        if name in ("_raw", "_cred", "_addr", "__dict__"):   # the wrapped session, the pair, the address source
             raise AttributeError(f"TV session: {name} is not exposed")
         return object.__getattribute__(self, name)
 
-    def __init__(self, raw: Any, cred: Any) -> None:
+    def __init__(self, raw: Any, cred: Any, addr: Any) -> None:
         object.__setattr__(self, "_raw", raw)
         object.__setattr__(self, "_cred", cred)
+        object.__setattr__(self, "_addr", addr)
 
     def request(self, method: str, url: str, json: Any = None, **kw: Any):
         import sigma_live
+        extra = sorted(set(kw) - _WIRE_KW)
+        if extra:                                         # B42 K-3a: no second body / query / header channel
+            raise WireRefused(f"TV session: keyword(s) {', '.join(extra)} not allowed (only json carries a body)")
+        addr = object.__getattribute__(self, "_addr")
+        if addr is None or not _url_is(url, *addr()):   # no address source -> nothing goes out
+            raise WireRefused("TV session: the URL is not the TV of this client")
         sigma_live.check_write(method, _api_path(url), json)
         kw.pop("auth", None)
         return object.__getattribute__(self, "_raw").request(method, url, json=json,
@@ -472,7 +503,8 @@ class TVClient:
         self.timeout = float(timeout)
         # B41 K-3: the pair and the raw session only inside the gated session (no _auth attribute any more)
         self._session = _GatedSession(session if session is not None else requests.Session(),
-                                      HTTPDigestAuth(username, password))
+                                      HTTPDigestAuth(username, password),
+                                      lambda: (self.host, self.port))   # B42 K-3a: the URL must name this TV
 
     # --- служебное ---
 

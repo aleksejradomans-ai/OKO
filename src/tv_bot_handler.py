@@ -995,8 +995,8 @@ class _ShadowRun:
                 elif i is not None and len(args) > i:
                     exp = _num(args[i])
                 self.row("send", feature=feat, s_exp=exp)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- B42 П-10: the shadow row is lost, the command is not touched; said
+            logger.warning("[SHADOW] send row not written (%s): %s", name, type(e).__name__)
         undo = None
         try:
             if tv is not None and name in _INNER_READBACK:
@@ -1015,8 +1015,8 @@ class _ShadowRun:
             if undo is not None:
                 try:
                     undo()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001 -- B42 П-10: a hook left in place is said, not swallowed
+                    logger.warning("[SHADOW] readback hook not removed (%s): %s", name, type(e).__name__)
         try:
             ms = int((time.monotonic() - t) * 1000)
             if send:
@@ -1036,8 +1036,8 @@ class _ShadowRun:
                     if self.s_exp is None:
                         self.feat = feat
                 self.row("readback", **{"feature": feat, "s_obs": obs, "s_raw": raw, "latency_ms": ms})
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- B42 П-10: the shadow row is lost, the result is returned; said
+            logger.warning("[SHADOW] ack/readback row not written (%s): %s", name, type(e).__name__)
         return res
 
     def _inner(self, name: str, args: tuple, feat: "str | None", box: dict, *, failed: bool) -> None:

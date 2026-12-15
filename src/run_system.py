@@ -155,6 +155,7 @@ class _StartupEvent:
 
 
 BOT_WATCH_EVERY_S = 5     # B35-LED: alert <= freshness timeout + 5 s after the last bot heartbeat
+OUTBOX_EVERY_S = 15       # B42 S0b: divides HEARTBEAT_INTERVAL_S (30), so the tick counter reaches it
 
 
 def _bot_heartbeat_watch():
@@ -177,6 +178,25 @@ def _watch_tick(watch) -> None:
         watch.tick()
     except Exception as e:  # noqa: BLE001
         logger.warning("[BEACON] bot heartbeat watch tick failed: %s", type(e).__name__)
+
+
+def _outbox_watch():
+    """B42 S0b: owner notifications requested by a file in <data>/notify_outbox, sent by THIS process (no token
+    outside the PC); same sender as the heartbeat alert (tools/notify.py). Failure -> no outbox, logged."""
+    try:
+        import beacon
+        import notify_outbox
+        repo = Path(__file__).resolve().parent.parent
+        return notify_outbox.OutboxWatch(config.BASE_DIR, beacon.notify_sender(repo / ".env"))
+    except Exception as e:  # noqa: BLE001 -- the file watcher keeps working without the outbox
+        logger.warning("[OUTBOX] not started: %s", type(e).__name__)
+        return None
+
+
+def _outbox_tick(box) -> None:
+    if box is None:
+        return
+    box.tick()     # OutboxWatch.tick never raises (bad requests -> rejected/, sender errors -> failed/)
 
 
 def main():
@@ -230,12 +250,15 @@ def main():
     HEARTBEAT_INTERVAL_S = 30
     tick = 0
     bot_watch = _bot_heartbeat_watch()      # B35-LED: heartbeat of the BOT watched from OUTSIDE the bot
+    outbox = _outbox_watch()                # B42 S0b: file requests -> owner notification
     try:
         while True:
             time.sleep(1)
             tick += 1
             if tick % BOT_WATCH_EVERY_S == 0:
                 _watch_tick(bot_watch)
+            if tick % OUTBOX_EVERY_S == 0:
+                _outbox_tick(outbox)
             if tick >= HEARTBEAT_INTERVAL_S:
                 heartbeat_file.touch()
                 tick = 0

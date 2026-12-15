@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-import extract_map_junit as X  # noqa: E402
+import importlib.util  # noqa: E402 -- B42: the tool by path, tools/ never first on sys.path (shadowed src modules)
+_spec = importlib.util.spec_from_file_location("oko_extract_map_junit_tool", ROOT / "tools" / "extract_map_junit.py")
+X = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(X)
 
 SHA = "3bd8a205e470dd469e6a4ebac4bb3337ad1911d3"
 HEAD = "id,implementation,tests,evidence,scope,known_gap\n"
@@ -86,4 +88,4 @@ def test_b41_d1_repo_fixture_comes_from_the_extractor_of_one_run():
     for p in ("windows", "linux"):
         head = (ROOT / "src" / "control_map_junit" / f"{p}.xml").read_text(encoding="utf-8").splitlines()[1]
         assert f"control map fixture, {p}:" in head and "tools/extract_map_junit.py" in head
-        assert "run 49157867845" in head and SHA in head
+        assert "run 49398145360" in head and "93791e871a9d796a52379887847191db44027875" in head   # B42: CI of B41

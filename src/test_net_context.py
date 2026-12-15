@@ -110,7 +110,7 @@ def test_poll_once_never_raises(tmp_path):
     assert nc.poll_once(boom, (), tmp_path / "n.json") == []
 
 
-# --- ТВ: пинок только в домашней сети, находка делает сеть домашней ---
+# --- ТВ: поиск и запись адреса только в домашней сети; дом отмечает только Оператор (B42 TS-8a) ---
 
 class FakeTV:
     DEFAULT_PORT = 1926
@@ -151,7 +151,8 @@ def test_tv_foreign_net_no_poke_not_alarm(tv):
     t = tv(found=None)
     st = {}
     assert nc.check_tv(_fp("B"), st) == ["📺 ТВ: вне дома — недоступен, это нормально."]
-    assert t.poke_used is False
+    assert t.poke_used is None            # B42 TS-8a: outside home no search at all (stricter than "no poke")
+    assert t.saved is None and st == {}
 
 
 def test_tv_home_net_poke_and_warn(tv):
@@ -161,12 +162,13 @@ def test_tv_home_net_poke_and_warn(tv):
     assert t.poke_used is True
 
 
-def test_tv_found_saves_and_marks_home(tv):
+def test_tv_found_at_home_saves_the_new_address(tv):
+    """B42 TS-8a: the address is saved only in a network the Operator marked home; the home list is not changed."""
     t = tv(found="192.0.2.77", cached={"host": "198.51.100.41"})
-    st = {}
+    st = {"home": ["B/aabbccddeeff"]}
     assert nc.check_tv(_fp("B"), st) == ["📺 ТВ: на связи, 192.0.2.77 (был 198.51.100.41)"]
     assert t.saved == ("00-00-5E-00-53-2C", "192.0.2.77")
-    assert nc.is_home(st, "B/aabbccddeeff")
+    assert st == {"home": ["B/aabbccddeeff"]}
 
 
 def test_tv_no_mac_silent(monkeypatch):

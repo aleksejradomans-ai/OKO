@@ -27,8 +27,20 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import verify_control_map as V  # noqa: E402
+
+
+def _load_verifier():
+    """B42: tools/verify_control_map.py loaded by its path, WITHOUT putting tools/ first on sys.path (that shadowed
+    src/weakening_guard.py by tools/weakening_guard.py for every later import of the process -- seen as an
+    order-dependent red of src/test_verify_control_map.py after this module was imported)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oko_verify_control_map_tool", HERE / "verify_control_map.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+V = _load_verifier()
 
 PLATFORMS = ("windows", "linux")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -79,6 +91,14 @@ def _child_xml(ch) -> str:
     return f"<{ch.tag}{attrs} />"
 
 
+def cases_sha16(lines: list) -> str:
+    """B42 NOTE-18 (audit B41): digest of the testcase lines of a fixture in file order (sha256 of the lines joined by
+    a line feed, first 16 hex). Written on the testsuite line; the test recomputes it from the body, so a hand edit of
+    any testcase line (or a count that no longer fits) is red, not only a changed header."""
+    import hashlib
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
+
+
 def build(map_csv: Path, platform: str, junit: list, run_id: str, run_sha: str) -> tuple:
     """-> (xml text, [problems]); problems non-empty = refuse."""
     probs = []
@@ -115,7 +135,8 @@ def build(map_csv: Path, platform: str, junit: list, run_id: str, run_sha: str) 
     head = (f"<!-- control map fixture, {platform}: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py "
             f"from the JUnit report pytest-reports-{platform} of CI run {run_id} (sha {run_sha}) -->")
     text = "\n".join(['<?xml version="1.0" encoding="utf-8"?>', head,
-                      f'<testsuites name="pytest tests"><testsuite name="pytest" tests="{len(lines)}">']
+                      f'<testsuites name="pytest tests"><testsuite name="pytest" tests="{len(lines)}" '
+                      f'cases_sha16="{cases_sha16(lines)}">']
                      + lines + ["</testsuite></testsuites>", ""])
     return text, probs
 

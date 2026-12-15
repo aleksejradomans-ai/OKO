@@ -142,21 +142,22 @@ def mark_home(state: dict, key: str) -> None:
 # ---------------------------------------------------------------- проверки
 
 def check_tv(fp: dict, state: dict) -> list[str]:
+    """B42 TS-8a (audit B41): «дом» объявляет только Оператор (`net_context mark-home`); проверка ТВ список домашних
+    сетей не пополняет и вне дома ничего не ищет и не пишет: устройство с тем же MAC в чужой сети -- не наш ТВ (MAC
+    подделывается), его адрес в tv_host.json не попадает. Дома -- поиск по MAC и запись нового адреса, как раньше."""
     mac = os.getenv("TV_MAC", "").strip()
     if not mac:
         return []
     tv = _tv()
-    home = is_home(state, fp["key"])
+    if not is_home(state, fp["key"]):
+        return ["📺 ТВ: вне дома — недоступен, это нормально."]
     port = int(os.getenv("TV_PORT", str(tv.DEFAULT_PORT)))
-    ip = tv.find_host(mac, poke=tv.poke_subnets if home else (lambda: None))
+    ip = tv.find_host(mac, poke=tv.poke_subnets)
     if ip and tv.port_open(ip, port):
         old = tv.load_host_cache().get("host")
         tv.save_host_cache(mac, ip)
-        mark_home(state, fp["key"])               # ТВ здесь — значит сеть домашняя
         return [f"📺 ТВ: на связи, {ip}" + (f" (был {old})" if old and old != ip else "")]
-    if home:
-        return ["📺 ТВ: в домашней сети не найден — выключен или подключён к другой сети."]
-    return ["📺 ТВ: вне дома — недоступен, это нормально."]
+    return ["📺 ТВ: в домашней сети не найден — выключен или подключён к другой сети."]
 
 
 def check_smartthings(fp: dict, state: dict) -> list[str]:
@@ -210,8 +211,8 @@ CHECKS: tuple[tuple[str, Callable[[dict, dict], list[str]]], ...] = (
 
 
 def run_checks(fp: dict, state: dict, checks=None) -> str:
-    """Заголовок — ПОСЛЕ проверок: check_tv может отметить сеть домашней (30.10 08:19 заголовок сказал
-    «не отмечена как домашняя», а ТВ в той же сводке нашёлся и сеть стала домашней)."""
+    """Заголовок — ПОСЛЕ проверок (30.10: проверка могла менять состояние). B42 TS-8a: ни одна проверка не отмечает
+    сеть домашней -- это делает только Оператор (`net_context mark-home`)."""
     lines: list[str] = []
     for name, fn in (checks if checks is not None else CHECKS):
         try:
