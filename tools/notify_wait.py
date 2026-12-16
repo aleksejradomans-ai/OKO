@@ -12,7 +12,10 @@ Behaviour: first message at once (unless the stop file already exists), then one
 default 60) until the stop file appears or --max messages were sent (1..10, default 5). Each message is
 "<text> [i/N]" through tools/notify.py (owner id only, masking, kill switch, OKO_NOTIFY_OFF -- all of it applies).
 Every attempt appends one line "NOTIFY_WAIT i=<i>/<N> rc=<rc> <notify line>" to --log (default: no log). The text
-file is read once at start. Exit code: 0 stopped by the stop file, 3 max reached, 2 argument error. Never raises."""
+file is read once at start, in any encoding a Windows script writes (B43 S0a-1, audit B42): UTF-8 with or without
+BOM, UTF-16 with BOM (Out-File), otherwise cp1251 (Set-Content of Windows PowerShell 5.1); a file that cannot be read
+or decodes to nothing -> exit 2 with a line on stdout, never a silent traceback. Exit code: 0 stopped by the stop file,
+3 max reached, 2 argument / text error. Never raises."""
 from __future__ import annotations
 
 import argparse
@@ -31,6 +34,19 @@ def _notify_mod():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def read_text_any(path: Path) -> str:
+    """B43 S0a-1: the text of the notice whatever encoding the block script used. Raises OSError only (unreadable)."""
+    raw = Path(path).read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1251", errors="replace")
 
 
 def _log(path, line: str) -> None:
@@ -84,7 +100,7 @@ def main(argv=None) -> int:
         print("NOTIFY_WAIT error: --every 30..600, --max 1..10")
         return 2
     try:
-        text = Path(a.text_file).read_text(encoding="utf-8").strip()
+        text = read_text_any(Path(a.text_file)).replace("\x00", "").strip()
     except OSError:
         print("NOTIFY_WAIT error: text file unreadable")
         return 2

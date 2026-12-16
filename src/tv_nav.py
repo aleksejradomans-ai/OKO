@@ -15,6 +15,9 @@ Standby в серию и в названный пункт не попадает 
 """
 from __future__ import annotations
 
+import logging as _logging  # B43 «Тишина»: no silent broad except in the action contour
+_log = _logging.getLogger("oko.tv_nav")
+
 import json
 import os
 import re
@@ -281,8 +284,8 @@ def vocabulary() -> set[str]:
         for attr in ("KEY_WORDS", "AUDIO_ALGOS", "VIDEO_SETTINGS", "HUES"):
             for phrase in getattr(tv_commands, attr, {}) or {}:
                 words |= set(tokens(phrase))
-    except Exception:                  # pragma: no cover - вне бота
-        pass
+    except Exception as e:             # pragma: no cover - вне бота
+        _log.info("[TV_NAV] tv_commands vocabulary unavailable: %s", type(e).__name__)
     return {w for w in words if _CYR_RE.search(w)}
 
 

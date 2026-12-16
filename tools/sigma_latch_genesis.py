@@ -93,7 +93,8 @@ def sha16_bytes(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()[:16]
 
 
-# ------------------------------------------------------------------ paths (same defaults as sigma_gate.get_gate)
+# ------------------------------------------------------------------ paths (journal / state: defaults of sigma_gate.get_gate;
+# params: sigma_gate.params_path_now -- at live only the guarded file, B43 NOTE-17a)
 def default_journal() -> Path:
     env = os.getenv("OKO_SIGMA_SHADOW_PATH", "").strip()
     return Path(env) if env else ROOT / "logs" / "sigma_shadow.jsonl"
@@ -102,7 +103,7 @@ def default_journal() -> Path:
 def paths(state: str = "", journal: str = "", params: str = "") -> tuple:
     jp = Path(journal) if journal else default_journal()
     sp = Path(state) if state else Path(os.getenv(G.STATE_ENV, "").strip() or jp.with_name(G.STATE_NAME))
-    pp = Path(params) if params else Path(os.getenv(G.PARAMS_ENV, "").strip() or G.DEFAULT_PARAMS)
+    pp = Path(params) if params else G.params_path_now()   # B43 NOTE-17a: at live only the guarded params file
     return sp, pp, [jp.with_name(jp.name + ".1"), jp]
 
 

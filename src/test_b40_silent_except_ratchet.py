@@ -14,14 +14,14 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTOUR = ("src/kpp.py", "src/kpp_bot.py", "src/oko_shell.py", "src/shell_channel.py", "src/sigma_live.py",
            "src/tv_bot_handler.py", "src/tv_commands.py", "src/tv_nav.py", "src/tv_probe.py", "src/tv_snapshot.py")
 # EXEC on 4fc448a (B39): 43 places, 25 of them in the action contour. B42 (П-9 shell_channel.dispatch, П-10
-# _ShadowRun.call x3 -> logged): 39 / 21. The full form count (any silent body, tuples, suppress) is test_b42_silent_forms.
-BASE = {"src/amb_music.py": 5, "src/av_compat.py": 1, "src/bot.py": 2, "src/hud_state.py": 1, "src/kpp.py": 1,
-        "src/kpp_bot.py": 3, "src/oko_shell.py": 2, "src/router.py": 2, "src/sandbox_talk.py": 1,
-        "src/shell_channel.py": 1, "src/sigma_live.py": 1, "src/tv_bot_handler.py": 9, "src/tv_commands.py": 1,
-        "src/tv_nav.py": 1, "src/tv_probe.py": 1, "src/tv_snapshot.py": 1, "tools/calibrate_sigma.py": 1,
+# _ShadowRun.call x3 -> logged): 39 / 21. B43 «Тишина» (Q2 = 1): action contour = 0, entries kept at 0: 18 / 0. The full form count (any silent body, tuples, suppress) is test_b42_silent_forms.
+BASE = {"src/amb_music.py": 5, "src/av_compat.py": 1, "src/bot.py": 2, "src/hud_state.py": 1, "src/kpp.py": 0,
+        "src/kpp_bot.py": 0, "src/oko_shell.py": 0, "src/router.py": 2, "src/sandbox_talk.py": 1,
+        "src/shell_channel.py": 0, "src/sigma_live.py": 0, "src/tv_bot_handler.py": 0, "src/tv_commands.py": 0,
+        "src/tv_nav.py": 0, "src/tv_probe.py": 0, "src/tv_snapshot.py": 0, "tools/calibrate_sigma.py": 1,
         "tools/cam_target.py": 2, "tools/check_sigma_2e.py": 1, "tools/sigma_patterns.py": 1,
         "tools/sigma_shadow_stats.py": 1}
-BASE_TOTAL, BASE_CONTOUR = 39, 21
+BASE_TOTAL, BASE_CONTOUR = 18, 0
 
 
 def silent_handlers(tree: ast.AST) -> int:

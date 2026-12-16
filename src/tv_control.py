@@ -982,3 +982,64 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# ------------------------------------------------------------------ B43 S7: the gated path of the CLI probes
+# (Operator Q-R1 = 1; RECON B43 R-1). src/tv_probe.py and src/tv_snapshot.py used a raw requests.Session with the pair
+# in hand -- past TVClient, the KILL switch and the wire check. They now reach the TV only through ProbeSession (the
+# gated session of a TVClient) and ask cli_closed() (live Sigma from the environment or .env, or the KILL switch of
+# the network gateway; a failed check = closed) before anything else.
+CLI_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+
+
+def cli_closed(env_file: Any = None, kill_file: Any = None) -> str:
+    """B43 S7 (Q-R1 = 1, RECON B43 R-1): reason why this CLI may not write to the TV, or "" (may). Same rule as the
+    lamps bridge (amb_music.lamps_closed): live Sigma (environment or .env) or the KILL switch file of the network
+    gateway. A check that fails -> closed (fail-closed)."""
+    try:
+        import sigma_live
+        if sigma_live.live_now(CLI_ENV_FILE if env_file is None else env_file):
+            return "боевой Σ"
+        if kill_file is None:
+            import net_gateway
+            kill_file = Path(net_gateway.default_data_dir()) / "net" / "KILL"
+        if Path(kill_file).exists():
+            return "рубильник KILL"
+        return ""
+    except Exception as e:  # noqa: BLE001 -- could not check: closed, and said
+        logger.warning("[TV_CLI] closed-check failed: %s", type(e).__name__)
+        return f"проверка не удалась ({type(e).__name__})"
+
+
+class ProbeSession:
+    """B43 S7: the only HTTP path of the CLI probes to the TV API (1926): the gated session itself (_GatedSession --
+    Sigma check_write before any bytes, URL pinned to this TV, only json= as a body, the pair added by the gate; an
+    auth= of the caller is dropped). The 1925 / 8008 probes are plain http: GET passes, a POST (DIAL launch = a write)
+    only while cli_closed() is "" (live Sigma / KILL -> PermissionError, nothing sent)."""
+
+    def __init__(self, gated: Any, plain: Any = None, closed: Any = None):
+        self._gated = gated
+        self._plain = plain if plain is not None else requests.Session()
+        self._closed = closed or cli_closed
+
+    def get(self, url: str, **kw: Any):
+        if url.startswith("https://"):
+            return self._gated.request("GET", url, **{k: v for k, v in kw.items() if k in ("timeout", "verify")})
+        return self._plain.get(url, **{k: v for k, v in kw.items() if k == "timeout"})
+
+    def post(self, url: str, json: Any = None, data: Any = None, **kw: Any):
+        if url.startswith("https://"):
+            if data is not None:
+                raise WireRefused("TV API: only json carries a body")
+            return self._gated.request("POST", url, json=json, **{k: v for k, v in kw.items()
+                                                                   if k in ("timeout", "verify")})
+        why = self._closed()
+        if why:
+            raise PermissionError(f"DIAL write refused: {why}")
+        return self._plain.post(url, data=data, **{k: v for k, v in kw.items() if k == "timeout"})
+
+
+def probe_session(host: str, port: int, creds: dict) -> "ProbeSession":
+    """The probe session of exactly this TV (host, port) with the pair of tv_creds.json -- no TVClient is built."""
+    return ProbeSession(_GatedSession(requests.Session(), HTTPDigestAuth(creds["username"], creds["password"]),
+                                      lambda: (host, int(port))))

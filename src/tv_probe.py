@@ -72,6 +72,9 @@ r"""tv_probe.py — снятие реального «белого списка�
 """
 from __future__ import annotations
 
+import logging as _logging  # B43 «Тишина»: no silent broad except in the action contour
+_log = _logging.getLogger("oko.tv_probe")
+
 import argparse
 import json
 import re
@@ -84,6 +87,7 @@ import urllib3
 from requests.auth import HTTPDigestAuth
 
 import config
+import tv_control as gate   # B43 S7: the gated TV session + cli_closed() of the CLI tools
 
 from secrets_paths import secret_path  # noqa: E402
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -279,8 +283,9 @@ def probe_keys_all(host: str, port: int, auth: Any, session: requests.Session,
         try:
             session.post(f"https://{host}:{port}/6/input/key", json={"key": "Back"},
                          auth=auth, timeout=5, verify=False)
-        except Exception:
-            pass
+        except Exception as e:  # A: focus not reset -> the next group may press over an open menu; say so
+            _log.warning("[TV_PROBE] Back between groups failed: %s", type(e).__name__)
+            rows.append(("key Back (between groups)", "ERR", type(e).__name__))
         time.sleep(delay)
     return rows
 
@@ -525,6 +530,10 @@ def main() -> int:
     if no is not None:
         print(no)
         return 3
+    why = gate.cli_closed()                                # B43 S7: the KILL switch and the .env flag as for the lamps
+    if why:
+        print(f"tv_probe: запись в ТВ закрыта ({why})")
+        return 3
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=None, help="IP телевизора (по умолчанию из tv_creds.json)")
     ap.add_argument("--keys-safe", action="store_true", help="нажать безопасные кнопки")
@@ -547,8 +556,8 @@ def main() -> int:
     port = int(c.get("port", 1926))
     if not host:
         return 2
-    auth = HTTPDigestAuth(c["username"], c["password"])
-    s = requests.Session()
+    auth = HTTPDigestAuth(c["username"], c["password"])   # kept for the signatures; the gate adds the pair itself
+    s = gate.probe_session(host, port, c)                  # B43 S7: never a raw session to the TV API
 
     print(f"# target {host} (1926 digest / 1925 open / 8008 DIAL)")
 

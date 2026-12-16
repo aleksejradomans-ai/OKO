@@ -182,8 +182,8 @@ class ShellChannel:
         finally:
             try:
                 await writer.drain()
-            except Exception:
-                pass
+            except Exception as e:  # T: the client went away; the reply was already decided
+                logger.warning("[SHELL] reply not flushed: %s", type(e).__name__)
             writer.close()
 
 

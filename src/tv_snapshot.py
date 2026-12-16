@@ -32,6 +32,9 @@ NATURAL и с цветом вне режима lounge. Проверять каж
 """
 from __future__ import annotations
 
+import logging as _logging  # B43 «Тишина»: no silent broad except in the action contour
+_log = _logging.getLogger("oko.tv_snapshot")
+
 import argparse
 import json
 import statistics
@@ -82,8 +85,9 @@ def _client() -> tuple[str, int, Any, requests.Session]:
     if not CREDS.exists():
         raise SystemExit(f"FATAL: нет {CREDS} — сначала пайринг")
     c = json.loads(CREDS.read_text(encoding="utf-8"))
-    return (c.get("host", ""), int(c.get("port", 1926)),
-            HTTPDigestAuth(c["username"], c["password"]), requests.Session())
+    host, port = c.get("host", ""), int(c.get("port", 1926))
+    import tv_control                                  # B43 S7: the gated TV session, never a raw one
+    return host, port, HTTPDigestAuth(c["username"], c["password"]), tv_control.probe_session(host, port, c)
 
 
 def take(host: str, port: int, auth: Any, s: requests.Session) -> dict[str, Any]:
@@ -163,8 +167,8 @@ def audio_ab(host: str, port: int, auth: Any, s: requests.Session,
                 vals = [v["r"] + v["g"] + v["b"]
                         for side in px.values() for v in side.values()]
                 sums.append(sum(vals))
-            except Exception:
-                pass
+            except Exception as e:  # T: a missed sample; <3 samples is reported below
+                _log.warning("[TV_SNAPSHOT] measure sample failed: %s", type(e).__name__)
             time.sleep(delay)
         if len(sums) < 3:
             print(f"{label}: мало данных")
@@ -248,6 +252,11 @@ def main() -> int:
     no = sigma_live.refusal("tv_snapshot_cli")
     if no is not None:
         print(no)
+        return 3
+    import tv_control
+    why = tv_control.cli_closed()                            # B43 S7: the KILL switch and the .env flag as for the lamps
+    if why:
+        print(f"tv_snapshot: запись в ТВ закрыта ({why})")
         return 3
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", default=None, metavar="ИМЯ")

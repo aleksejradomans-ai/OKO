@@ -19,15 +19,16 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 # EXEC on b42 (93791e8 + S0..S3 + П-9/П-10), 15.12: 55 places in all forms.
+# B43 «Тишина» (Q2 = 1): the 25 action-contour places -> logged / answered, entries kept at 0: 30.
 BASE = {"src/amb_music.py": 5, "src/av_compat.py": 1, "src/bind_layer.py": 1, "src/bot.py": 2, "src/daily_report.py": 1,
-        "src/device_watch.py": 1, "src/doc_intake.py": 2, "src/hud_state.py": 1, "src/kpp.py": 1, "src/kpp_bot.py": 3,
-        "src/oko/pipeline.py": 1, "src/oko_shell.py": 2, "src/ollama_probe.py": 2, "src/rebuild_index_bge_m3.py": 1,
-        "src/receipts.py": 1, "src/router.py": 3, "src/sandbox_talk.py": 1, "src/shell_channel.py": 1,
-        "src/sigma_live.py": 1, "src/tv_bot_handler.py": 13, "src/tv_commands.py": 1, "src/tv_nav.py": 1,
-        "src/tv_probe.py": 1, "src/tv_snapshot.py": 1, "src/weakening_guard.py": 1, "tools/calibrate_sigma.py": 1,
+        "src/device_watch.py": 1, "src/doc_intake.py": 2, "src/hud_state.py": 1, "src/kpp.py": 0, "src/kpp_bot.py": 0,
+        "src/oko/pipeline.py": 1, "src/oko_shell.py": 0, "src/ollama_probe.py": 2, "src/rebuild_index_bge_m3.py": 1,
+        "src/receipts.py": 1, "src/router.py": 3, "src/sandbox_talk.py": 1, "src/shell_channel.py": 0,
+        "src/sigma_live.py": 0, "src/tv_bot_handler.py": 0, "src/tv_commands.py": 0, "src/tv_nav.py": 0,
+        "src/tv_probe.py": 0, "src/tv_snapshot.py": 0, "src/weakening_guard.py": 1, "tools/calibrate_sigma.py": 1,
         "tools/cam_target.py": 2, "tools/check_sigma_2e.py": 1, "tools/sigma_patterns.py": 1,
         "tools/sigma_shadow_stats.py": 1}
-BASE_TOTAL = 55
+BASE_TOTAL = 30
 BROAD = ("Exception", "BaseException")
 
 

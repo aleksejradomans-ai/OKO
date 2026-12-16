@@ -508,7 +508,8 @@ def _other_network(host: str | None, local: Callable[[], list[str]] | None = Non
         return None
     try:
         nets = {_net24(ip) for ip in (local or LOCAL_IPS)()}
-    except Exception:  # noqa: BLE001 - подсказка, не повод для сбоя
+    except Exception as e:  # noqa: BLE001 - подсказка, не повод для сбоя (B43: сказано)
+        logger.info("[TV] local networks unknown, no hint: %s", type(e).__name__)
         return None
     if not nets or _net24(host) in nets:
         return None
@@ -630,8 +631,8 @@ def _collector_dirs() -> list[Path]:
     if d:
         try:
             out.append(Path(d).resolve())
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+            logger.warning("[SHADOW] COLLECTOR_DIR not resolved: %s", type(e).__name__)
     return out
 
 
@@ -787,8 +788,8 @@ def _d_cmd_of(command: Any) -> "int | None":
         st = meta.get("step")
         if sg and isinstance(st, int) and not isinstance(st, bool):
             return sg * abs(st)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+        logger.warning("[SHADOW] d_cmd not derived: %s", type(e).__name__)
     return None
 
 
@@ -875,8 +876,8 @@ def _hook_readback(tv: Any, key: str, box: dict) -> "Callable[[], None] | None":
                 if isinstance(out, Mapping):
                     box["obs"] = _as_num(out.get(key))
                     box["raw"] = _raw_num(out.get(key))      # до _as_num
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+                logger.warning("[SHADOW] readback value not captured: %s", type(e).__name__)
             return out
 
         d["_write_setting"] = shim
@@ -885,7 +886,8 @@ def _hook_readback(tv: Any, key: str, box: dict) -> "Callable[[], None] | None":
             if d.get("_write_setting") is shim:
                 del d["_write_setting"]
         return undo
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+        logger.warning("[SHADOW] readback hook not installed: %s", type(e).__name__)
         return None
 
 
@@ -904,8 +906,8 @@ def _hook_setting_raw(tv: Any, box: dict) -> "Callable[[], None] | None":
                 data = out.get("data") if isinstance(out, Mapping) else None
                 if isinstance(data, Mapping):
                     box["raw"] = _raw_num(data["value"] if "value" in data else data.get("selected_item"))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+                logger.warning("[SHADOW] readback value not captured: %s", type(e).__name__)
             return out
 
         d["_setting"] = shim
@@ -914,7 +916,8 @@ def _hook_setting_raw(tv: Any, box: dict) -> "Callable[[], None] | None":
             if d.get("_setting") is shim:
                 del d["_setting"]
         return undo
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+        logger.warning("[SHADOW] raw-setting hook not installed: %s", type(e).__name__)
         return None
 
 
@@ -928,8 +931,8 @@ def _raw(name: str, res: Any) -> "int | float | None":
         if name == "get_lounge_color":
             c = res.get("color", res)
             return _raw_num(c.get("brightness")) if isinstance(c, Mapping) else None
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+        logger.warning("[SHADOW] raw value not derived: %s", type(e).__name__)
     return None
 
 
@@ -939,7 +942,8 @@ def _target_of(name: str, args: tuple) -> "int | float | None":
         if name == "set_setting_value" and len(args) >= 4:
             return max(int(args[2]), min(int(args[3]), int(args[1])))
         return _num(args[1]) if len(args) > 1 else None
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+        logger.warning("[SHADOW] target not derived: %s", type(e).__name__)
         return None
 
 
@@ -1053,8 +1057,8 @@ class _ShadowRun:
             if failed and self.s_exp is not None and obs != self.s_exp:
                 self.mismatch = True
             self.row("readback", **{"feature": feat, "s_obs": obs, "s_raw": box.get("raw"), "latency_ms": box.get("ms")})
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+            logger.warning("[SHADOW] readback row not written: %s", type(e).__name__)
 
     def classify(self, command: Any, answer: Any, proof: "str | None" = None) -> None:
         """Итог сверки: B36 fix1 (J1-SIGMA) -- по структурной отметке исполнителя (tv_commands.check_result: ok /
@@ -1082,8 +1086,8 @@ class _ShadowRun:
                 self.outcome, self.err = "WARN", "warn"
             else:
                 self.outcome = "PASS"
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+            logger.warning("[SHADOW] outcome not classified (finish writes FAIL): %s", type(e).__name__)
 
     def failed(self, err: "str | None") -> None:
         if err is None and self.mismatch:
@@ -1102,8 +1106,8 @@ class _ShadowRun:
                      **{"s_exp": self.s_exp, "s_obs": self.s_obs, "s_raw": self.s_raw, "d_cmd": self.d_cmd},
                      **_verdict_fields(self.verdict),
                      latency_ms=int((time.monotonic() - self.t0) * 1000))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- B43: shadow telemetry, said not swallowed
+            logger.warning("[SHADOW] outcome row not written: %s", type(e).__name__)
 
 
 class _ShadowTV:
@@ -1303,8 +1307,8 @@ def _layer_verify(run: "_ShadowRun") -> None:
                 layer_events.record("L3", "fail", "GUARD_MISS")
         elif run.outcome == "WARN":
             layer_events.record("L5", "fail", "VERIFY_BLIND" if run.kind == BLIND else "VERIFY_WARN")
-    except Exception:  # noqa: BLE001 - телеметрия не влияет на команду
-        pass
+    except Exception as e:  # noqa: BLE001 - телеметрия не влияет на команду (B43: сказано)
+        logger.warning("[SHADOW] layer_events VERIFY not recorded: %s", type(e).__name__)
 
 
 def _execute_core(command: Command, tv_factory: Callable[[], Any], run: "_ShadowRun | None") -> str:

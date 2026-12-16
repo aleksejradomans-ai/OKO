@@ -28,6 +28,9 @@
 """
 from __future__ import annotations
 
+import logging as _logging  # B43 «Тишина»: no silent broad except in the action contour
+_log = _logging.getLogger("oko.tv_commands")
+
 import os
 import re
 import threading
@@ -1014,8 +1017,9 @@ def _status(tv: Any) -> str:
         parts.append("подсветка недоступна")
     try:
         parts.append(f"активность {(tv.get_current_activity() or {}).get('id')}")
-    except Exception:
-        pass
+    except Exception as e:
+        _log.info("[TV] activity unavailable: %s", type(e).__name__)
+        parts.append("активность недоступна")
     return "; ".join(parts)
 
 

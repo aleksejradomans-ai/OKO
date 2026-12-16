@@ -88,4 +88,4 @@ def test_b41_d1_repo_fixture_comes_from_the_extractor_of_one_run():
     for p in ("windows", "linux"):
         head = (ROOT / "src" / "control_map_junit" / f"{p}.xml").read_text(encoding="utf-8").splitlines()[1]
         assert f"control map fixture, {p}:" in head and "tools/extract_map_junit.py" in head
-        assert "run 49398145360" in head and "93791e871a9d796a52379887847191db44027875" in head   # B42: CI of B41
+        assert "run 49570516332" in head and "7d867a0f2c503fba303f6a55d2dfa03a49fd1d79" in head   # B43: CI of B42

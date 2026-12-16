@@ -65,8 +65,8 @@ def refusal(path: str) -> Optional[str]:
     try:
         import layer_events
         layer_events.record("L3", "catch", "SIGMA_HALT")
-    except Exception:  # noqa: BLE001 - телеметрия не влияет на отказ
-        pass
+    except Exception as e:  # noqa: BLE001 - телеметрия не влияет на отказ, но сбой виден в логе
+        logger.warning("[SIGMA_LIVE] telemetry SIGMA_HALT not recorded: %s", type(e).__name__)
     return BYPASS_TEXT.format(path=path)
 
 

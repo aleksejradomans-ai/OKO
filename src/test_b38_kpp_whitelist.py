@@ -84,9 +84,17 @@ class Dropper:
         return 0, "SIGNAL: 1\n"
 
 
+def _detect_layer(paths):
+    """B43 P-1i: the liars built on _k test the DETECTION layer (after_step), so their step may write into the copy on
+    every platform; the LOCK layer of the copy (write denied while the step runs, Windows) has its own liars in
+    src/test_b43_kpp_p1i.py (i1_order / i1_rehash / i1p_rehash / i1_platform / i2_platform)."""
+    import contextlib
+    return contextlib.nullcontext()
+
+
 def _k(env, launcher):
     return kpp.Kpp(root=env.root, db=env.db, journal_db=env.jdb, word_file=env.wf, launcher=launcher, clock=env.clock,
-                   elevated=lambda: False)
+                   elevated=lambda: False, copy_holder=_detect_layer)
 
 
 def test_b38_p1c_run_copy_holds_only_the_checked_bytes_and_data(env):

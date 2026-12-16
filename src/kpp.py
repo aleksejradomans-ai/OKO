@@ -42,6 +42,9 @@ B35 part 5 (task_b35_FINAL sec 2 step 5, addendum1 sec 2) on top of the draft of
   carries only the closed code (review Q3 of the draft)."""
 from __future__ import annotations
 
+import logging as _logging  # B43 «Тишина»: no silent broad except in the action contour
+_log = _logging.getLogger("oko.kpp")
+
 import base64
 import datetime as dt
 import hashlib
@@ -647,6 +650,30 @@ def make_run_copy(block_d: Path, files: dict, base: Path, want_data16: Optional[
         return None
 
 
+def copy_hold_paths(run: Path, files: dict, data_before: dict, returned_before: dict) -> list:
+    """B43 P-1i (audit B42) + P-1i-p (RECON B43): what is held closed for writing in the COPY while the step runs --
+    every package file of the copy and every input of the card (the data files data16_of hashes: not a KPP service
+    file, not a report returned unchanged earlier). Reports and new files are not held: a step may rewrite a report
+    and writes its output to out/ or under a new name."""
+    paths = [Path(run) / rel for rel in sorted(files)]
+    for rel, h in sorted(data_before.items()):
+        if not is_report_name(Path(rel).name) and returned_before.get(rel) != h:
+            paths.append(Path(run) / rel)
+    return paths
+
+
+def copy_unchanged(run: Path, files: dict, data_before: dict) -> bool:
+    """B43 P-1i: the copy re-hashed UNDER the hold -- the package bytes and the whole data set (no file changed, gone or
+    added since make_run_copy). Any difference or read error -> False (the step does not run)."""
+    try:
+        for rel, want in files.items():
+            if sha16_file(Path(run) / rel) != want:
+                return False
+        return _data_files(Path(run), {_key(Path(r)) for r in files}) == dict(data_before)
+    except OSError:
+        return False
+
+
 def _inside(child: Path, parent: Path) -> bool:
     try:
         Path(child).resolve().relative_to(Path(parent).resolve())
@@ -1009,7 +1036,8 @@ class Kpp:
     def __init__(self, *, root: Optional[Path] = None, db: Optional[Path] = None, journal_db: Optional[Path] = None,
                  word_file: Optional[Path] = None, launcher: Optional[Callable] = None,
                  clock: Callable[[], float] = time.time, elevated: Callable[[], bool] = is_elevated,
-                 holder: Optional[Callable] = None, run_base: Optional[Path] = None):
+                 holder: Optional[Callable] = None, run_base: Optional[Path] = None,
+                 copy_holder: Optional[Callable] = None):
         self.root = Path(root or default_root())
         self.db = Path(db or default_db())
         self.run_base = Path(run_base) if run_base else self.db.parent / "kpp_run"     # B38 P-1c: run copies
@@ -1020,6 +1048,7 @@ class Kpp:
         self.clock = clock
         self.elevated = elevated
         self.holder = holder or (lambda paths: PackageHold(paths))     # B36 P-1
+        self.copy_holder = copy_holder or (lambda paths: PackageHold(paths))   # B43 P-1i: the run copy
         self.boot_id = secrets.token_hex(8)
         self._mutex = threading.Lock()
         self.available()            # raises KppUnavailable when kpp.db is missing -- the bot keeps the KPP closed
@@ -1281,8 +1310,8 @@ class Kpp:
             try:
                 self.journal("halt", "nonce_expired", block=block, action=action, pkg=pkg, ref16=r16, tg_time=None,
                              answer=0, reason="ttl_silence")
-            except Exception:  # noqa: BLE001 -- the nonce is closed anyway (fail-closed)
-                pass
+            except Exception as e:  # noqa: BLE001 -- the nonce is closed anyway (fail-closed); the trace is not lost
+                _log.error("[KPP] halt journal not written ref16=%s block=%s: %s", r16, block, type(e).__name__)
         return [(c, m, b, a) for c, m, b, a, _p, _r in out]
 
     # ---- conditions (§2, Q1)
@@ -1578,18 +1607,36 @@ class Kpp:
                                 returned_before = returned_checked(run_dir, data_before)   # B42 P-1h: before the step
                                 out_dest = (self.root / OUT_ROOT / d.block /
                                             f"{d.action.lower()}_{stamp}_{d.ref16[:8]}")
-                                code = "internal"
+                                # B43 P-1i: the copy (package + inputs) is held closed for writing from a re-hash
+                                # UNDER the hold until after_step has checked it; released before the copy is removed
+                                chold = None
                                 try:
-                                    rc, out = self.launcher(run_dir / sp.name, run_dir, log_path, LAUNCH_TIMEOUT_S)
-                                except OSError as e:
-                                    rc, out = None, ""
-                                    code = ("uac_needed" if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED
-                                            else "internal")
-                                except subprocess.TimeoutExpired:
-                                    rc, out, code = None, "", "script_red"
+                                    chold = self.copy_holder(copy_hold_paths(run_dir, files, data_before,
+                                                                        returned_before))
+                                    chold.__enter__()
+                                except OSError:
+                                    chold = None
+                                try:
+                                    if chold is None or not copy_unchanged(run_dir, files, data_before):
+                                        result, code, rc, out = "REFUSED", "pkg_changed", None, ""
+                                    else:
+                                        code = "internal"
+                                        try:
+                                            rc, out = self.launcher(run_dir / sp.name, run_dir, log_path,
+                                                                    LAUNCH_TIMEOUT_S)
+                                        except OSError as e:
+                                            rc, out = None, ""
+                                            code = ("uac_needed"
+                                                    if getattr(e, "winerror", None) == ERROR_ELEVATION_REQUIRED
+                                                    else "internal")
+                                        except subprocess.TimeoutExpired:
+                                            rc, out, code = None, "", "script_red"
+                                        finally:
+                                            post = after_step(sp.parent, run_dir, files, data_before, held,
+                                                              out_dest, returned_before)
                                 finally:
-                                    post = after_step(sp.parent, run_dir, files, data_before, held, out_dest,
-                                                      returned_before)
+                                    if chold is not None:
+                                        chold.__exit__(None, None, None)
                                     _rmtree_force(run_dir)
                                     self.out_pruned = prune_out(self.root / OUT_ROOT, time.time())   # B40 NOTE-6
                     finally:

@@ -59,6 +59,18 @@ async def _send(bot, chat_id, text, **kw):
         return None
 
 
+async def _refuse_card(bot, m, chat_id) -> bool:
+    """B43 «Тишина» (A): a card the KPP did not register is refused visibly. The card text is replaced by the refusal;
+    if that edit fails, a separate refusal message goes to the same chat and the failure is logged (never silence).
+    -> True when the owner was told by one of the two ways."""
+    try:
+        await m.edit_text("отказ: internal")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error("[KPP] card refusal edit failed: %s -> separate message", type(e).__name__)
+    return await _send(bot, chat_id, "отказ: internal (карточка не зарегистрирована, кнопки недействительны)") is not None
+
+
 async def _receipt(app, bot, owner, *, block, action, result, code, pkg, duration_s=0, event="result", ref16="-"):
     """Assemble the whitelist receipt; an assembly failure sends the fixed 'internal' receipt (never the cause)."""
     if owner is None:
@@ -142,8 +154,8 @@ async def on_press(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             and getattr(chat, "id", None) == owner:            # B35 fix2 D-06: answer only the owner's own chat
         try:
             await q.answer()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001 -- UI spinner only; the press itself is decided below
+            logger.info("[KPP] callback answer failed: %s", type(e).__name__)
     if k is None:
         logger.warning("[KPP] press refused: kpp closed")
         await _receipt(app, bot, owner, block="-", action="-", result="REFUSED", code="internal", pkg="-",
@@ -208,10 +220,7 @@ async def console_card(app, bot, msg, k, owner) -> bool:
         if m is None:
             k.kill(r.nonce)
         elif not k.card_sent(r, _utc(getattr(m, "date", None)), getattr(m, "message_id", None)):
-            try:
-                await m.edit_text("отказ: internal")
-            except Exception:  # noqa: BLE001
-                pass
+            await _refuse_card(bot, m, r.chat_id)
         logger.info("[KPP] console card action=%s block=%s", r.action, r.block)
         return True
     logger.info("[KPP] console refused code=%s reason=%s", r.code, _reason(r) or "-")
@@ -356,10 +365,7 @@ async def scan_once(app, bot) -> int:
             k.kill(it.nonce)
             continue
         if not k.card_sent(it, _utc(getattr(m, "date", None)), getattr(m, "message_id", None)):
-            try:
-                await m.edit_text("отказ: internal")
-            except Exception:  # noqa: BLE001
-                pass
+            await _refuse_card(bot, m, it.chat_id)
             continue
         n += 1
     return n

@@ -19,6 +19,9 @@ B18c (18.11, Оператор 15:12): в свёрнутой плашке -- то
 """
 from __future__ import annotations
 
+import logging as _logging  # B43 «Тишина»: no silent broad except in the action contour
+_log = _logging.getLogger("oko.shell")
+
 import ctypes
 import sys
 import tempfile
@@ -103,8 +106,8 @@ def win_glass(hwnd: int, on: bool) -> bool:
     try:
         pref = ctypes.c_int(2)  # DWMWCP_ROUND
         ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref))
-    except Exception:
-        pass
+    except Exception as e:  # cosmetic: square corners
+        _log.info("[SHELL] round corners unavailable: %s", type(e).__name__)
     try:
         acc = _ACCENT(4 if on else 0, 2, 0x991B1512, 0)   # ACRYLICBLURBEHIND, цвет ABGR
         data = _WCAD(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p), ctypes.sizeof(acc))
@@ -810,8 +813,9 @@ def main() -> int:
         if shell.rec.active:
             try:
                 shell.rec.cancel()
-            except Exception:
-                pass
+            except Exception as e:  # A: the microphone must not stay open unseen («не прячем микрофон»)
+                _log.error("[SHELL] recorder cancel failed on shutdown (stream %s): %s",
+                           "still open" if shell.rec.active else "released", type(e).__name__)
         shell.unregister_hotkey()
         thread.quit()
         thread.wait(3000)
