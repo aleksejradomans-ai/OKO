@@ -794,21 +794,27 @@ class AgentGovernor:
                 "SYSTEM_DEGRADED probe: allowing one request through to test recovery"
             )
             final = ""
+            writes: dict = {}
             try:
-                final = await self._run_request(user_input, context)
+                # Пакет 1, п.2: вердикт берётся из записей ЭТОГО запроса, а не из глобальной метки реестра.
+                with self.registry.capture_writes() as writes:
+                    final = await self._run_request(user_input, context)
             finally:
-                self._breaker.record_probe_result(self._probe_succeeded(final))
+                self._breaker.record_probe_result(
+                    self._probe_succeeded(final, writes.get("last_compliance_status")))
                 self._probe_in_flight = False
             return final
         return await self._run_request(user_input, context)
 
-    def _probe_succeeded(self, final: str) -> bool:
-        """Проба успешна, только если ответ не пуст, не маркер ошибки и судья
-        вынес PASS."""
+    PROBE_PASS_STATUSES = frozenset({"PASS", "PASS_AFTER_CORRECTION"})
+
+    def _probe_succeeded(self, final: str, verdict: Optional[str]) -> bool:
+        """Проба успешна, только если ответ не пуст, не маркер ошибки и судья вынес PASS (в том числе после
+        коррекции) в этом же запросе. Нет вердикта этого запроса -- не успех."""
         return (
             bool(final)
             and not final.startswith("[ERR:")
-            and self.registry.get_state("last_compliance_status") == "PASS"
+            and verdict in self.PROBE_PASS_STATUSES
         )
 
     async def _run_request(self, user_input: str, context: Optional[str]) -> str:

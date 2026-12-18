@@ -1279,13 +1279,16 @@ def _execute(command: Command, tv_factory: Callable[[], Any]) -> str:
 
 
 def _execute_after_gate(command: Command, tv_factory: Callable[[], Any], verdict: Any) -> str:
-    """the part of _execute after the gate decision (journal / shadow run), unchanged."""
-    if not shadow_enabled():
+    """the part of _execute after the gate decision (journal / shadow run). Пакет 1, п.6: в боевом режиме
+    (OKO_SIGMA_LIVE=1) учёт команды и Gate.after() не зависят от OKO_SIGMA_SHADOW (флаг решает только запись журнала)."""
+    live = sigma_gate is not None and sigma_gate.live_enabled()
+    if not shadow_enabled() and not live:
         return _execute_core(command, tv_factory, None)
     try:
         run = _ShadowRun(command)
         run.verdict = verdict
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 -- команда исполняется, но исход до Σ не дойдёт: сказать в лог
+        logger.warning("[SIGMA_GATE] учёт команды не начат, исход не дойдёт до Σ: %s", type(exc).__name__)
         return _execute_core(command, tv_factory, None)
     answer = _execute_core(command, tv_factory, run)
     run.finish(command)

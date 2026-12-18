@@ -28,10 +28,25 @@ class ComplianceMonitor:
         self._window: deque[ComplianceEvent] = deque(maxlen=window_size)
         self._lock = threading.Lock()
         self.window_size = window_size
+        # Монотонный счёт проверенных событий (PASS/VIOLATION) за жизнь процесса: длина окна упирается в maxlen и
+        # «свежесть» по ней не считается (пакет 1, п.1).
+        self._checked_total = 0
 
     def record_event(self, event: ComplianceEvent) -> None:
         with self._lock:
             self._window.append(event)
+            if event != ComplianceEvent.UNCHECKED:
+                self._checked_total += 1
+
+    def get_checked_sample_size(self) -> int:
+        """Число ПРОВЕРЕННЫХ событий в окне (то же множество, по которому считается get_error_rate)."""
+        with self._lock:
+            return sum(1 for e in self._window if e != ComplianceEvent.UNCHECKED)
+
+    def get_checked_total(self) -> int:
+        """Монотонный счёт проверенных событий с запуска процесса (не ограничен размером окна)."""
+        with self._lock:
+            return self._checked_total
 
     def get_error_rate(self) -> float:
         """Доля VIOLATION среди ПРОВЕРЕННЫХ событий (UNCHECKED исключены).

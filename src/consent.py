@@ -76,6 +76,8 @@ def _norm_ts(v) -> str:
         t = dt.datetime.fromisoformat(str(v))
     except ValueError as e:
         raise ConsentError("ts: время ISO 8601") from e
+    if t.tzinfo is not None:            # пакет 1, п.4: время с поясом -> UTC до сравнения; без пояса -- уже UTC
+        t = t.astimezone(dt.timezone.utc)
     return t.replace(tzinfo=None, microsecond=0).isoformat()
 
 

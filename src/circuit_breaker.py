@@ -51,7 +51,7 @@ class CircuitBreaker:
         self._half_open_successes = 0
         self._lock = asyncio.Lock()
 
-        # Размер окна ComplianceMonitor на момент последнего перехода в
+        # Монотонный счёт проверенных событий ComplianceMonitor (get_checked_total) на момент последнего перехода в
         # CLOSED через успешные пробы. Пока свежих событий (после этой
         # отметки) меньше min_sample, _should_open() не имеет права
         # переоткрыть прерыватель — иначе решение принимается по данным,
@@ -61,13 +61,15 @@ class CircuitBreaker:
         self._recovery_baseline: Optional[int] = None
 
     def _should_open(self) -> bool:
+        # Пакет 1, п.3: порог выборки -- по тому же множеству, что доля ошибок (проверенные события, без UNCHECKED).
         if not (
-            self._monitor.get_sample_size() >= self._min_sample
+            self._monitor.get_checked_sample_size() >= self._min_sample
             and self._monitor.get_error_rate() >= self._error_threshold
         ):
             return False
         if self._recovery_baseline is not None:
-            fresh_samples = self._monitor.get_sample_size() - self._recovery_baseline
+            # Пакет 1, п.1: свежесть -- по монотонному счёту проверенных событий, а не по длине ограниченного окна.
+            fresh_samples = self._monitor.get_checked_total() - self._recovery_baseline
             if fresh_samples < self._min_sample:
                 return False  # ещё не набрали свежую выборку после восстановления
         return True
@@ -108,7 +110,7 @@ class CircuitBreaker:
                 # решение об открытии будет ждать min_sample СВЕЖИХ
                 # событий, а не смотреть на текущий (всё ещё "грязный")
                 # снимок окна monitor.
-                self._recovery_baseline = self._monitor.get_sample_size()
+                self._recovery_baseline = self._monitor.get_checked_total()
             # иначе остаёмся в HALF_OPEN: _opened_at не трогаем, следующий
             # guard() снова вернёт HALF_OPEN (cooldown уже истёк раньше)
         else:

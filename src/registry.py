@@ -15,6 +15,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
@@ -24,6 +26,9 @@ from src.io_retry import retry_on_permission_error
 from src.path_guard import SecurityAccessViolation, guard_path
 
 logger = oko_logger.get_logger("kernel.registry")
+
+# Пакет 1, п.2: записи состояния, сделанные в текущем контексте (asyncio-задаче) -- см. Registry.capture_writes().
+_WRITES: ContextVar[Optional[dict]] = ContextVar("registry_writes", default=None)
 
 ALLOWED_STATE_KEYS = frozenset({
     "current_task",
@@ -217,7 +222,19 @@ class Registry:
         """
         with self._data_lock:
             disk_state = self._read_disk_state()
-            self.state = {**self.state, **disk_state}
+            self.state = {**self.state, **disk_state, **self._dirty_keys()}
+
+    @staticmethod
+    @contextmanager
+    def capture_writes():
+        """Словарь {ключ: значение} принятых update_state в текущем контексте (asyncio-задаче) на время блока.
+        Конкурентные запросы в других задачах сюда не пишут: исход конкретного запроса, а не глобальная метка."""
+        box: dict = {}
+        token = _WRITES.set(box)
+        try:
+            yield box
+        finally:
+            _WRITES.reset(token)
 
     def update_state(self, key: str, value: Any) -> bool:
         """Returns False on rejected write. Callers MUST check this.
@@ -249,11 +266,15 @@ class Registry:
                 logger.error("Rejected write to %s: %s", key, detail)
                 return False
 
+            box = _WRITES.get()
+            if box is not None:                  # пакет 1, п.2: записи этого запроса (capture_writes)
+                box[key] = value
             disk_state = self._read_disk_state()
-            self.state = {**self.state, **disk_state, key: value}
+            # Пакет 1, п.5: несохранённые значения (_dirty) поверх диска -- устаревший файл их не откатывает.
+            self.state = {**self.state, **disk_state, **self._dirty_keys(), key: value}
             # Честный возврат: False и тогда, когда запись на диск не состоялась. Значение в памяти при этом
             # уже новое (процесс работает как раньше) -- False значит «не сохранено», см. unsaved_writes().
-            return self._save_checkpoint()
+            return self._commit({key: value})
 
     def get_state(self, key: str, default: Any = None) -> Any:
         with self._data_lock:
@@ -280,18 +301,33 @@ class Registry:
                 logger.error("Rejected increment on undeclared key: %s", key)
                 return False
             disk_state = self._read_disk_state()
-            current = disk_state.get(key, self.state.get(key, 0))
+            dirty = self._dirty_keys()
+            current = dirty.get(key, disk_state.get(key, self.state.get(key, 0)))
             if not isinstance(current, int):
                 logger.error("increment_state called on non-int key: %s (%r)", key, current)
                 return False
             new_value = current + amount
-            self.state = {**self.state, **disk_state, key: new_value}
-            self._save_checkpoint()
+            self.state = {**self.state, **disk_state, **dirty, key: new_value}
+            self._commit({key: new_value})
             return new_value
 
     # ------------------------------------------------------------------
     # Persistence
     # ------------------------------------------------------------------
+
+    def _dirty_keys(self) -> dict[str, Any]:
+        """Ключи, чья последняя запись в этом процессе не легла на диск: {ключ: значение в памяти}."""
+        return dict(getattr(self, "_dirty", {}))
+
+    def _commit(self, written: dict[str, Any]) -> bool:
+        """Запись на диск + учёт несохранённого: при сбое ключи остаются «грязными» и побеждают диск при следующем
+        merge; при успехе всё состояние в памяти (с ними) на диске -- список очищается."""
+        ok = self._save_checkpoint()
+        if ok:
+            self._dirty = {}
+        else:
+            self._dirty = {**self._dirty_keys(), **written}
+        return ok
 
     @property
     def last_save_ok(self) -> bool:
