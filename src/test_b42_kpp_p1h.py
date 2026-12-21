@@ -114,24 +114,30 @@ def test_b42_p1h_liar_h5_block_journal_rewritten_during_the_step_is_not_merged(e
     blk = env.root / "b35"
     _cfg(env)
 
+    rival = _journal({"config.json": "0" * 16})
+
     def act(script, cwd):
-        (blk / kpp.RETURNED_JOURNAL).write_text(_journal({"config.json": "0" * 16}), encoding="ascii")
-        (cwd / "step_b42_report.txt").write_text("done\n", encoding="ascii")
+        (blk / kpp.RETURNED_JOURNAL).write_text(rival, encoding="ascii")
     k = _k(env, Dropper(act))
     assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
-    assert kpp.read_returned(blk) == {"step_b42_report.txt": kpp.sha16_file(blk / "step_b42_report.txt")}
+    # B44 P-1k: the KPP never writes the journal -- nothing merged, the rival bytes are left as they are (and the
+    # journal is an input of the next card, so the change refuses it: test_b40_low10_liar_journal_changed_...)
+    assert (blk / kpp.RETURNED_JOURNAL).read_text(encoding="ascii") == rival
 
 
-def test_b42_p1h_legal_report_rewrite_by_the_next_step_still_green(env):
-    """The legal path of B40 LOW-10 stays: a report returned by an earlier step may be rewritten by the next one."""
+def test_b44_p1ir_liar_n2_rewrite_of_a_past_report_in_the_copy_is_red(env):
+    """Was B42 «legal report rewrite by the next step still green». B44 P-1i-r (audit B43, n2): a report of a past step
+    is an input -- rewriting it in the copy is RED, the block keeps the old bytes, the journal is not touched."""
     blk = env.root / "b35"
     _cfg(env)
     (blk / "step_report.txt").write_text("first\n", encoding="ascii")
     kpp.write_returned(blk, {"step_report.txt": kpp.sha16_file(blk / "step_report.txt")})
+    j = (blk / kpp.RETURNED_JOURNAL).read_bytes()
     k = _k(env, Dropper(lambda s, c: _w(c / "step_report.txt", "second\n")))
-    assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
-    assert (blk / "step_report.txt").read_text(encoding="ascii") == "second\n"
-    assert kpp.read_returned(blk) == {"step_report.txt": kpp.sha16_file(blk / "step_report.txt")}
+    r = k.launch(_pressed(env, k=k))
+    assert r["result"] == "RED" and r["code"] == "pkg_changed", r
+    assert (blk / "step_report.txt").read_text(encoding="ascii") == "first\n"
+    assert (blk / kpp.RETURNED_JOURNAL).read_bytes() == j
 
 
 @pytest.mark.parametrize("case,want", [
@@ -160,9 +166,9 @@ def test_b42_p1h_returned_checked_rule(tmp_path, case, want):
 
 
 def test_b42_p1h_after_step_never_reads_the_copy_journal():
-    """Static part of the invariant: after_step has no read_returned(run ...) and launch passes the snapshot."""
+    """Static part of the invariant: after_step never reads any journal and (B44 P-1k) never writes one."""
     import inspect
     src = inspect.getsource(kpp.after_step)
-    assert "read_returned(run" not in src and "read_returned(block_d)" in src
+    assert "read_returned(" not in src and "write_returned(" not in src and "copyfile(" not in src
     launch = inspect.getsource(kpp.Kpp.launch)
     assert "returned_checked(run_dir, data_before)" in launch and "returned_before)" in launch

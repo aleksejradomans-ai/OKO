@@ -12,6 +12,8 @@ task (связь с блоком, B30), origin (live | retro_summary), recorded_
 (sha16 канонической записи + предыдущего звена): правка или удаление строки задним числом видны в verify().
 Только дописывание: функций изменения и удаления нет; повтор той же записи -- та же строка (new=False).
 
+Шкала времени (B44-2): новые строки -- UTC с явным "+00:00"; строка без пояса -- наследие до B44 (зона неизвестна,
+сравнивается с допуском +-14 ч, в сомнении побеждает отказ).
 require(task, code): последняя (по ts, затем по порядку записи) запись с этим task + question_code: answer 1 -> GO;
 answer 0 -> ASK (отказ); записи нет -> ASK; цепочка нарушена или база недоступна -> ASK. Блок без GO -- не действует.
 Только стандартная библиотека; ничего не делает при импорте."""
@@ -71,21 +73,60 @@ def question_sha16(text: str) -> str:
     return sha16(str(text).strip().encode("utf-8"))
 
 
-def _norm_ts(v) -> str:
+# B44-2 (audit B44 part 1): ONE time scale in the journal. A new row stores ts (and recorded_at) as UTC WITH the
+# offset written out ("...+00:00") -- the mark of the scale. A row without an offset is LEGACY (before B44): before
+# package 1 an offset given on input was dropped, so such a ts may be the local wall time of an unknown zone.
+LEGACY_SKEW = dt.timedelta(hours=14)   # the widest UTC offset: a legacy ts is somewhere in [ts - 14 h, ts + 14 h]
+
+
+def _parse(v) -> dt.datetime:
     try:
-        t = dt.datetime.fromisoformat(str(v))
+        return dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
     except ValueError as e:
-        raise ConsentError("ts: время ISO 8601") from e
-    if t.tzinfo is not None:            # пакет 1, п.4: время с поясом -> UTC до сравнения; без пояса -- уже UTC
-        t = t.astimezone(dt.timezone.utc)
-    return t.replace(tzinfo=None, microsecond=0).isoformat()
+        raise ConsentError("ts: время ISO 8601 (UTC с 'Z' / '+00:00' или с поясом)") from e
 
 
-def validate(e: dict) -> dict:
-    """Запись -> нормализованный словарь (поля без seq / recorded_at / цепочки); иначе ConsentError."""
+def _norm_ts(v) -> str:
+    """New input -> 'YYYY-MM-DDTHH:MM:SS+00:00'. With an offset: converted to UTC; without one: UTC by the contract of
+    the code callers (all pass UTC); the CLI refuses a time without an offset before it gets here."""
+    t = _parse(v)
+    t = t.astimezone(dt.timezone.utc) if t.tzinfo is not None else t.replace(tzinfo=dt.timezone.utc)
+    return t.replace(microsecond=0).isoformat()
+
+
+def _stored_ts(v) -> str:
+    """A ts read back from the journal is kept as written (a legacy naive one stays naive, so the chain and the
+    entry_id of old rows are unchanged); an aware one must already be the UTC form."""
+    t = _parse(v)
+    if t.tzinfo is None:
+        return t.replace(microsecond=0).isoformat()
+    if t.utcoffset() != dt.timedelta(0) or str(v) != _norm_ts(v):
+        raise ConsentError("ts: stored aware time not in the UTC form")
+    return str(v)
+
+
+def ts_utc(v) -> dt.datetime:
+    """The point in time of a journal ts, aware UTC (a legacy naive ts is read as UTC -- use ts_bounds to compare)."""
+    t = _parse(v)
+    return t.astimezone(dt.timezone.utc) if t.tzinfo is not None else t.replace(tzinfo=dt.timezone.utc)
+
+
+def is_legacy_ts(v) -> bool:
+    return _parse(v).tzinfo is None
+
+
+def ts_bounds(v) -> tuple:
+    """(earliest, latest) UTC the ts can mean: a point for a UTC row, +-LEGACY_SKEW for a legacy one."""
+    t = ts_utc(v)
+    return (t - LEGACY_SKEW, t + LEGACY_SKEW) if is_legacy_ts(v) else (t, t)
+
+
+def validate(e: dict, stored: bool = False) -> dict:
+    """Запись -> нормализованный словарь (поля без seq / recorded_at / цепочки); иначе ConsentError.
+    stored=True -- строка, прочитанная из журнала (verify): ts остаётся как записан (B44-2)."""
     if not isinstance(e, dict):
         raise ConsentError("запись -- объект")
-    ts = _norm_ts(e.get("ts"))
+    ts = _stored_ts(e.get("ts")) if stored else _norm_ts(e.get("ts"))
     exact = e.get("ts_exact", True)
     if not isinstance(exact, bool):
         raise ConsentError("ts_exact: true | false")
@@ -138,7 +179,8 @@ def connect(db: Optional[Path] = None) -> sqlite3.Connection:
 def add_many(entries: Iterable[dict], db: Optional[Path] = None, now: Optional[dt.datetime] = None) -> dict:
     """Проверка всех записей, затем дописывание в одной транзакции (ни одна не пишется при ошибке любой).
     Повтор записи -- та же строка (new=False). -> {records, new, entry_ids}."""
-    now = now or dt.datetime.now()
+    now = now or dt.datetime.now(dt.timezone.utc)
+    now = now.astimezone(dt.timezone.utc) if now.tzinfo is not None else now.replace(tzinfo=dt.timezone.utc)
     vals = [validate(e) for e in entries]
     con = connect(db)
     ids, n_new = [], 0
@@ -222,7 +264,7 @@ def verify(db: Optional[Path] = None) -> dict:
             why = "entry_changed"
         else:
             try:
-                v = validate({**r, "ts_exact": bool(r["ts_exact"])})
+                v = validate({**r, "ts_exact": bool(r["ts_exact"])}, stored=True)
                 if entry_id(v) != r["entry_id"]:
                     why = "entry_id_mismatch"
             except ConsentError:
@@ -245,9 +287,14 @@ def require(task: str, code: str, db: Optional[Path] = None) -> dict:
         rows = list_entries(db, task=task, code=code)
         if not rows:
             return {"decision": "ASK", "reason": "no_consent_recorded", "entry_id": None, "ts": None}
-        last = sorted(rows, key=lambda r: (r["ts"], r["seq"]))[-1]
+        last = sorted(rows, key=lambda r: (ts_utc(r["ts"]), r["seq"]))[-1]
         if last["answer"] != 1:
             return {"decision": "ASK", "reason": "operator_answered_0", "entry_id": last["entry_id"], "ts": last["ts"]}
+        # B44-2: a legacy row has no known zone -- a "0" that MAY be later than this "1" under some offset wins.
+        lo = ts_bounds(last["ts"])[0]
+        for r in rows:
+            if r["answer"] == 0 and (is_legacy_ts(r["ts"]) or is_legacy_ts(last["ts"])) and ts_bounds(r["ts"])[1] >= lo:
+                return {"decision": "ASK", "reason": "ts_scale_ambiguous", "entry_id": last["entry_id"], "ts": last["ts"]}
         return {"decision": "GO", "reason": "consent_1", "entry_id": last["entry_id"], "ts": last["ts"]}
     except Exception as e:                                   # недоступная / повреждённая база -- не действие
         return {"decision": "ASK", "reason": f"db_error:{type(e).__name__}", "entry_id": None, "ts": None}

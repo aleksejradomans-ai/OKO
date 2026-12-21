@@ -146,16 +146,20 @@ def test_b38_p1c_liar_listed_file_deleted_in_the_run_copy_is_red(env):
     assert r["result"] == "RED" and r["code"] == "pkg_changed", r
 
 
-def test_b38_p1c_control_reports_written_by_the_step_come_back_green(env):
+def test_b44_p1k_liar_reports_written_beside_the_step_are_red_and_stay_out(env):
+    """Was B38 «control reports written by the step come back green». B44 P-1k (audit B43): the only output of a step
+    is the tray out/ -- data files written beside the step (any sub-folder) -> RED, nothing goes back, no journal."""
     def act(s, c):
         (c / "run_b35_report.txt").write_text("new report\n", encoding="ascii")
         (c / "final").mkdir(exist_ok=True)
         (c / "final" / "metrics.csv").write_text("a,b\n", encoding="ascii")
     k = _k(env, Dropper(act))
-    assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
-    assert (env.root / "b35" / "run_b35_report.txt").read_text(encoding="ascii") == "new report\n"
-    assert (env.root / "b35" / "final" / "metrics.csv").is_file()
-    assert kpp.package_sha16(env.root, "b35")[0]                 # the copied-back data keep the package intact
+    r = k.launch(_pressed(env, k=k))
+    assert r["result"] == "RED" and r["code"] == "pkg_changed", r
+    assert not (env.root / "b35" / "run_b35_report.txt").exists()
+    assert not (env.root / "b35" / "final" / "metrics.csv").exists()
+    assert not (env.root / "b35" / kpp.RETURNED_JOURNAL).exists()
+    assert kpp.package_sha16(env.root, "b35")[0]                 # the package stays intact
 
 
 def test_b38_p1c_copy_that_differs_from_the_list_is_refused(env, monkeypatch):

@@ -66,16 +66,19 @@ def test_b41_p1g_liar_input_deleted_in_the_copy_is_red(env):
     assert (env.root / "b35" / "config.json").exists()
 
 
-def test_b41_p1g_new_report_still_comes_back_and_is_journaled(env):
+def test_b44_p1k_liar_new_report_beside_the_step_is_red_not_returned_not_journaled(env):
+    """Was B41 «new report still comes back and is journaled» -- B44 P-1k: a new name outside out/ is RED."""
     _cfg(env)
     k = _k(env, Dropper(lambda s, c: (c / "step_b41_report.txt").write_text("done\n", encoding="ascii")))
-    assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
+    r = k.launch(_pressed(env, k=k))
+    assert r["result"] == "RED" and r["code"] == "pkg_changed", r
     blk = env.root / "b35"
-    assert (blk / "step_b41_report.txt").read_text(encoding="ascii") == "done\n"
-    assert kpp.read_returned(blk) == {"step_b41_report.txt": kpp.sha16_file(blk / "step_b41_report.txt")}
+    assert not (blk / "step_b41_report.txt").exists()
+    assert not (blk / kpp.RETURNED_JOURNAL).exists()
 
 
-def test_b41_p1g_report_returned_earlier_may_be_rewritten_by_the_next_step(tmp_path):
+def test_b44_p1ir_report_returned_earlier_rewritten_in_the_copy_is_red(tmp_path):
+    """Was B41 «report returned earlier may be rewritten by the next step» -- B44 P-1i-r: it is an input, RED."""
     blk, run = tmp_path / "blk", tmp_path / "run"
     blk.mkdir()
     run.mkdir()
@@ -89,12 +92,12 @@ def test_b41_p1g_report_returned_earlier_may_be_rewritten_by_the_next_step(tmp_p
         (run / name).write_bytes((blk / name).read_bytes())
     before = kpp._data_files(run, {kpp._key(Path("main.ps1"))})
     (run / "step_report.txt").write_text("second\n", encoding="ascii")
-    assert kpp.after_step(blk, run, files, before, [blk / "main.ps1"], None) == ""
-    assert (blk / "step_report.txt").read_text(encoding="ascii") == "second\n"
-    assert kpp.read_returned(blk)["step_report.txt"] == kpp.sha16_file(blk / "step_report.txt")
+    assert kpp.after_step(blk, run, files, before, [blk / "main.ps1"], None) == "pkg_changed"
+    assert (blk / "step_report.txt").read_text(encoding="ascii") == "first\n"
+    assert kpp.read_returned(blk) == {"step_report.txt": first}
 
 
-def test_b41_p1g_hashed_inputs_of_the_copy_are_read_only_reports_are_not(env, tmp_path):
+def test_b44_p1ir_every_data_file_of_the_copy_is_read_only_reports_too(env, tmp_path):
     blk = env.root / "b35"
     _cfg(env)
     (blk / "old_report.txt").write_text("r\n", encoding="ascii")
@@ -104,7 +107,7 @@ def test_b41_p1g_hashed_inputs_of_the_copy_are_read_only_reports_are_not(env, tm
     assert made is not None
     run, _data = made
     assert stat.S_IMODE(os.stat(run / "config.json").st_mode) & 0o222 == 0
-    assert stat.S_IMODE(os.stat(run / "old_report.txt").st_mode) & 0o200
+    assert stat.S_IMODE(os.stat(run / "old_report.txt").st_mode) & 0o222 == 0    # B44 P-1i-r: an input too
     kpp._rmtree_force(run)
 
 
@@ -112,11 +115,11 @@ def test_b41_p1g_hashed_inputs_of_the_copy_are_read_only_reports_are_not(env, tm
     ({"c.json": "a"}, {"c.json": "a"}, {}, []),
     ({"c.json": "a"}, {"c.json": "b"}, {}, ["c.json"]),
     ({"c.json": "a"}, {}, {}, ["c.json"]),
-    ({"r.txt": "a"}, {"r.txt": "b"}, {"r.txt": "a"}, []),             # a report returned unchanged earlier
+    ({"r.txt": "a"}, {"r.txt": "b"}, {"r.txt": "a"}, ["r.txt"]),      # B44 P-1i-r: a past report is an input
     ({"r.txt": "a"}, {"r.txt": "b"}, {"r.txt": "z"}, ["r.txt"]),      # returned, then edited: an input again
-    ({"kpp_run_20261213_101010.log": "a"}, {}, {}, []),                # service file of the KPP
+    ({"kpp_run_20261213_101010.log": "a"}, {}, {}, ["kpp_run_20261213_101010.log"]),   # B44: service file too
     ({"kpp_settings.json": "a"}, {"kpp_settings.json": "b"}, {}, ["kpp_settings.json"]),
-    ({"c.json": "a"}, {"c.json": "a", "new.txt": "n"}, {}, []),       # a new name is output, not input
+    ({"c.json": "a"}, {"c.json": "a", "new.txt": "n"}, {}, ["new.txt"]),   # B44 P-1k: a new name outside out/
 ])
 def test_b41_p1g_input_changed_rule(before, now, returned, bad):
     assert kpp.input_changed(before, now, returned) == bad
@@ -181,5 +184,6 @@ def test_b41_note10_journal_name_in_another_case_is_never_returned(env, monkeypa
     Simulated by the case-folding _key of Windows (no os.name swap, G57)."""
     monkeypatch.setattr(kpp, "_key", lambda p: os.path.normpath(str(p)).casefold())
     k = _k(env, Dropper(lambda s, c: (c / "KPP_RETURNED.JSON").write_text('{"files": {}}', encoding="ascii")))
-    assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
+    r = k.launch(_pressed(env, k=k))
+    assert r["result"] == "RED" and r["code"] == "pkg_changed", r      # B44 P-1k: a new file in the copy
     assert not (env.root / "b35" / "KPP_RETURNED.JSON").exists()

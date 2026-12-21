@@ -73,7 +73,7 @@ def test_require_go_only_with_answer_1(tmp_path):
     assert q["decision"] == "ASK" and q["reason"] == "operator_answered_0"
     cs.add(e(), db, now=NOW)                                                  # позже -- [1]
     q = cs.require("B30", "block_go", db)
-    assert q["decision"] == "GO" and q["ts"] == "2026-11-21T16:54:00"
+    assert q["decision"] == "GO" and q["ts"] == "2026-11-21T16:54:00+00:00"       # B44-2: UTC with the offset
     assert cs.require("B30", "uac_restart", db)["decision"] == "ASK"         # другой вопрос -- нет записи
     assert cs.require("B31", "block_go", db)["decision"] == "ASK"
 
@@ -150,7 +150,7 @@ def test_cli_add_list_verify_require(tmp_path):
     db = str(tmp_path / "c.db")
     rc, j = _cli("--db", db, "verify", "--require-task", "B30", "--require-code", "block_go")
     assert rc == 3 and j["require"]["decision"] == "ASK"
-    rc, j = _cli("--db", db, "add", "--ts", "2026-11-21T16:54:00", "--source", "chat", "--question-id", "q1",
+    rc, j = _cli("--db", db, "add", "--ts", "2026-11-21T16:54:00Z", "--source", "chat", "--question-id", "q1",
                  "--answer", "1", "--code", "block_go", "--task", "B30", "--question-text", "B30 start")
     assert rc == 0 and j["new"] is True
     rc, j = _cli("--db", db, "list", "--task", "B30")
@@ -160,14 +160,18 @@ def test_cli_add_list_verify_require(tmp_path):
     rc, j = _cli("--db", db, "add", "--ts", "x", "--source", "chat", "--question-id", "q1", "--answer", "1",
                  "--code", "block_go", "--question-sha16", "0123456789abcdef")
     assert rc == 2 and "ts" in j["error"]
+    rc, j = _cli("--db", db, "add", "--ts", "2026-11-21T18:00:00", "--source", "chat", "--question-id", "q9",   # B44-2
+                 "--answer", "0", "--code", "block_go", "--task", "B30", "--question-sha16", "0123456789abcdef")
+    assert rc == 2 and "пояс" in j["error"]                                     # a time without a zone is refused
 
 
 def test_cli_add_file_retro(tmp_path):
     db = str(tmp_path / "c.db")
     f = tmp_path / "r.json"
     f.write_text(json.dumps([dict(e(), origin="retro_summary", ts_exact=False, question_text=None,
-                                  question_sha16="0123456789abcdef"),
-                             dict(e(question_id="q0", answer=0, question_code="keep_frames"), origin="retro_summary")]),
+                                  question_sha16="0123456789abcdef", ts="2026-11-21T16:54:00Z"),     # B44-2: zone
+                             dict(e(question_id="q0", answer=0, question_code="keep_frames", ts="2026-11-21T17:54:00+01:00"),
+                                  origin="retro_summary")]),
                  encoding="utf-8")
     rc, j = _cli("--db", db, "add-file", str(f))
     assert rc == 0 and (j["records"], j["new"]) == (2, 2)

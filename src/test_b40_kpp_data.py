@@ -110,28 +110,28 @@ def test_b40_low10_liar_report_written_into_the_block_folder_after_the_press_is_
     _refused(env, env.k.launch(d))
 
 
-def test_b40_low10_returned_report_is_journaled_and_stays_out_of_the_hash(env):
-    def act(script, cwd):
-        (cwd / "run_b35_report.txt").write_text("step report\n", encoding="ascii")
-    k = _k(env, Dropper(act))
-    before = kpp.data_sha16(env.root, "b35")
-    assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
+def test_b44_p1ir_report_of_a_past_step_is_in_the_card_hash_even_when_journaled(env):
+    """Was B40 «returned report is journaled and stays out of the hash». B44 P-1i-r (audit B43): a report a past step
+    left (listed in the journal of origin with the same bytes) is an input of the next card like any data file."""
     blk = env.root / "b35"
-    assert (blk / "run_b35_report.txt").read_text(encoding="ascii") == "step report\n"
-    j = kpp.read_returned(blk)
-    assert j == {"run_b35_report.txt": kpp.sha16_file(blk / "run_b35_report.txt")}
-    raw = json.loads((blk / kpp.RETURNED_JOURNAL).read_text(encoding="utf-8"))
-    assert raw["schema"] == "kpp-returned-v1"
-    after = kpp.data_sha16(env.root, "b35")
-    assert after != before                                   # the journal itself is hashed
+    (blk / "run_b35_report.txt").write_text("step report\n", encoding="ascii")
+    kpp.write_returned(blk, {"run_b35_report.txt": kpp.sha16_file(blk / "run_b35_report.txt")})
     data = kpp._data_files(blk, {kpp._key(Path(r)) for r in kpp.package_files(env.root, "b35")})
-    assert kpp.data16_of({r: h for r, h in data.items() if r != "run_b35_report.txt"}, j) == after
+    j = kpp.read_returned(blk)
+    assert j == {"run_b35_report.txt": data["run_b35_report.txt"]}           # journaled with the SAME bytes
+    assert kpp.data16_of(data, j) == kpp.data16_of(data, {})                  # the journal excludes nothing
+    without = {r: h for r, h in data.items() if r != "run_b35_report.txt"}
+    assert kpp.data16_of(data, j) != kpp.data16_of(without, j)                # the report is in the card hash
+    before = kpp.data_sha16(env.root, "b35")
+    (blk / "run_b35_report.txt").write_text("STEP REPORT SWAPPED\n", encoding="ascii")
+    assert kpp.data_sha16(env.root, "b35") != before
 
 
 def test_b40_low10_liar_returned_report_edited_later_is_hashed_again(env):
-    def act(script, cwd):
-        (cwd / "run_b35_report.txt").write_text("step report\n", encoding="ascii")
-    k = _k(env, Dropper(act))
+    blk = env.root / "b35"                                  # B44 P-1k: a step no longer returns files -- the report
+    (blk / "run_b35_report.txt").write_text("step report\n", encoding="ascii")   # of an older step is seeded
+    kpp.write_returned(blk, {"run_b35_report.txt": kpp.sha16_file(blk / "run_b35_report.txt")})
+    k = _k(env, Dropper(lambda s, c: None))
     assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
     d = _pressed(env, action="RUN", k=k)                    # next step of the chain (REQUIRES SELFRUN GREEN)
     (env.root / "b35" / "run_b35_report.txt").write_text("EDITED AFTER THE CARD\n", encoding="ascii")
@@ -158,7 +158,8 @@ def test_b40_low10_liar_step_cannot_write_the_journal_of_origin(env):
     def act(script, cwd):
         (cwd / kpp.RETURNED_JOURNAL).write_text(json.dumps({"files": {"config.json": "0" * 16}}), encoding="ascii")
     k = _k(env, Dropper(act))
-    assert k.launch(_pressed(env, k=k))["result"] == "GREEN"
+    r = k.launch(_pressed(env, k=k))
+    assert r["result"] == "RED" and r["code"] == "pkg_changed", r    # B44 P-1k: a new file in the copy is RED
     assert not (env.root / "b35" / kpp.RETURNED_JOURNAL).exists()
 
 
@@ -242,7 +243,8 @@ def test_b40_low12_after_step_checks_the_block_folder_before_moving_the_tray(tmp
     real_fe, real_move = kpp.foreign_exec, shutil.move
     monkeypatch.setattr(kpp, "foreign_exec", lambda d, listed: order.append(("check", Path(d).name)) or real_fe(d, listed))
     monkeypatch.setattr(shutil, "move", lambda a, b: order.append(("move", Path(a).name)) or real_move(a, b))
-    assert kpp.after_step(blk, run, files, {}, [blk / "main.ps1"], tmp_path / "out_dest") == ""
+    before = {"new_report.txt": kpp.sha16_file(run / "new_report.txt")}   # B44 P-1k: present at the check
+    assert kpp.after_step(blk, run, files, before, [blk / "main.ps1"], tmp_path / "out_dest") == ""
     assert order[:3] == [("check", "blk"), ("move", kpp.OUT_DIR), ("check", "run")]
 
 

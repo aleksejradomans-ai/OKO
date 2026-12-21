@@ -57,22 +57,25 @@ class CircuitBreaker:
         # переоткрыть прерыватель — иначе решение принимается по данным,
         # накопленным ДО восстановления, и брейкер дребезжит: закрылся —
         # тут же открылся снова по тому же старому "хвосту" нарушений.
+        # После набора min_sample свежих событий доля ошибок считается только
+        # по ним (хвост окна), а не по всему окну (B44-1).
         # None — grace-период неактивен (обычный холодный старт).
         self._recovery_baseline: Optional[int] = None
 
     def _should_open(self) -> bool:
-        # Пакет 1, п.3: порог выборки -- по тому же множеству, что доля ошибок (проверенные события, без UNCHECKED).
-        if not (
-            self._monitor.get_checked_sample_size() >= self._min_sample
-            and self._monitor.get_error_rate() >= self._error_threshold
-        ):
-            return False
         if self._recovery_baseline is not None:
-            # Пакет 1, п.1: свежесть -- по монотонному счёту проверенных событий, а не по длине ограниченного окна.
+            # B44-1: после восстановления решение -- ТОЛЬКО по событиям после восстановления
+            # (хвост min(fresh, окно) проверенных событий); нарушения до восстановления не голосуют.
             fresh_samples = self._monitor.get_checked_total() - self._recovery_baseline
             if fresh_samples < self._min_sample:
                 return False  # ещё не набрали свежую выборку после восстановления
-        return True
+            size, rate = self._monitor.get_recent_checked_stats(fresh_samples)
+            return size >= self._min_sample and rate >= self._error_threshold
+        # Пакет 1, п.3: порог выборки -- по тому же множеству, что доля ошибок (проверенные события, без UNCHECKED).
+        return (
+            self._monitor.get_checked_sample_size() >= self._min_sample
+            and self._monitor.get_error_rate() >= self._error_threshold
+        )
 
     async def guard(self) -> BreakerState:
         """Проверяет состояние перед выполнением запроса. Вызывающий код

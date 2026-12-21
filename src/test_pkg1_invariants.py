@@ -140,8 +140,8 @@ def test_pkg1_d4_later_revocation_wins_across_offsets(tmp_path):
     r = cs.require("B43", "block_go", db)
     assert r["decision"] == "ASK" and r["reason"] == "operator_answered_0"
     assert cs.verify(db)["ok"]
-    assert cs._norm_ts("2026-12-16T07:30:00-05:00") == "2026-12-16T12:30:00"
-    assert cs._norm_ts("2026-12-16T12:30:00") == "2026-12-16T12:30:00"              # без пояса -- как записано (UTC)
+    assert cs._norm_ts("2026-12-16T07:30:00-05:00") == "2026-12-16T12:30:00+00:00"   # B44-2: UTC with the offset
+    assert cs._norm_ts("2026-12-16T12:30:00") == "2026-12-16T12:30:00+00:00"        # без пояса -- UTC (код)
 
 
 # --- 5. [P1] registry.py:253/288 -- несохранённое значение не откатывается записью другого ключа ------------------

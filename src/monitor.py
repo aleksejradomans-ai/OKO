@@ -48,6 +48,23 @@ class ComplianceMonitor:
         with self._lock:
             return self._checked_total
 
+    def get_recent_checked_stats(self, n: int) -> tuple[int, float]:
+        """(размер, доля VIOLATION) по последним n ПРОВЕРЕННЫМ событиям окна (UNCHECKED пропускаются).
+        B44-1: после восстановления предохранитель решает только по хвосту свежих событий."""
+        with self._lock:
+            size = 0
+            violations = 0
+            if n > 0:
+                for e in reversed(self._window):
+                    if e == ComplianceEvent.UNCHECKED:
+                        continue
+                    size += 1
+                    if e == ComplianceEvent.VIOLATION:
+                        violations += 1
+                    if size >= n:
+                        break
+            return size, (violations / size if size else 0.0)
+
     def get_error_rate(self) -> float:
         """Доля VIOLATION среди ПРОВЕРЕННЫХ событий (UNCHECKED исключены).
         Возвращает 0.0 если нет проверенных событий в окне — не путать

@@ -101,66 +101,77 @@ B43: `src/test_b42_docs_section4.py`, `src/test_b43_docs_claims.py`).
 - **§4.1 Состав папки блока — белый список (B38 P-1b).** Каждый файл папки блока (со всеми подпапками) либо
   перечислен в пакете (`SCRIPTS_<T>.txt`, `FILES_<T>.txt` и файлы из них, с хэшами), либо это инертный файл данных:
   последнее расширение из списка `.txt .log .json .jsonl .md .csv .flag .xml` (`kpp.DATA_EXT`). Всё прочее — любое
-  другое расширение, файл без расширения, ссылка или junction — чужое: карточки нет, нажатие и запуск отклоняются с
-  кодом `pkg_changed` (`src/kpp.py` `foreign_exec`, `is_data_name`; тест:
-  `src/test_b38_kpp_whitelist.py::test_b38_p1b_liar_unlisted_non_data_file_breaks_the_package`,
-  `src/test_b38_kpp_whitelist.py::test_b38_p1b_liar_dropped_after_the_press_is_refused`,
-  `src/test_b37_kpp_perimeter.py::test_b37_p1a_liar_executable_dropped_after_the_press_is_refused`).
+  другое расширение, файл без расширения, ссылка или junction — чужое: карточки нет, нажатие и запуск отклоняются →
+  `REFUSED pkg_changed` (`src/kpp.py` `foreign_exec`, `is_data_name`; тест:
+  `src/test_b38_kpp_whitelist.py::test_b38_p1b_liar_unlisted_non_data_file_breaks_the_package` → NO_CARD,
+  `src/test_b38_kpp_whitelist.py::test_b38_p1b_liar_dropped_after_the_press_is_refused` → REFUSED,
+  `src/test_b37_kpp_perimeter.py::test_b37_p1a_liar_executable_dropped_after_the_press_is_refused` → REFUSED).
 - **§4.2 Входные данные шага в карточке (B39 LOW-7, B40 P-1f).** Файлы данных, которые шаг читает (`config.json`,
   списки и т. п.), входят в отдельный хэш карточки `data_sha16`; изменились после карточки → запуск отклоняется
-  `pkg_changed`. Хэш снимается в папке блока под удержанием и ещё раз в копии (`make_run_copy`). В хэш не входят
+  `REFUSED pkg_changed`. Хэш снимается в папке блока под удержанием и ещё раз в копии (`make_run_copy`). В хэш не входят
   только (а) служебные файлы КПП и скриптов блока, узнаваемые по точной форме имени — `REQUEST_<блок>_<ДЕЙСТВИЕ>.json`,
   `kpp_<действие>_<ГГГГММДД_ЧЧММСС>.log`, `started_<…>_<ГГГГММДД_ЧЧММСС>.flag`, `PROGRESS_b<NN>.md` (B41 LOW-10a,
-  `kpp.is_report_name`); и (б) отчёты, которые КПП сам вернул после прошлого шага и которые с тех пор не менялись
-  (журнал происхождения `kpp_returned.json`, `kpp.data16_of`). Всё прочее, включая файлы с «отчётными» именами вроде
-  `kpp_settings.json`, — вход шага и хэшируется (тест:
-  `src/test_b39_kpp_tray.py::test_b39_low7_liar_input_data_changed_after_the_card_is_refused`,
-  `src/test_b40_kpp_data.py::test_b40_p1f_liar_g2_data_swapped_between_the_folder_check_and_the_copy_is_refused`,
-  `src/test_b41_kpp_p1g.py::test_b41_low10a_liar_g4_kpp_settings_changed_after_the_card_is_refused`).
-- **§4.3 Журнал происхождения (B40 LOW-10, B42 P-1h).** Что считается «возвращённым раньше», КПП берёт только из
-  журнала, байты которого сверены с карточкой ДО шага (`kpp.returned_checked`); журнал, записанный в копию шагом или
-  кем-то ещё после этого, не читается, а в папку блока записывается снимок до шага плюс только что возвращённые файлы
-  (тест: `src/test_b42_kpp_p1h.py::test_b42_p1h_liar_h1_no_journal_at_the_card_forged_in_the_copy_is_red`,
-  `src/test_b42_kpp_p1h.py::test_b42_p1h_liar_h2_journal_at_the_card_rewritten_in_the_copy_lists_old_hashes_is_red`,
-  `src/test_b40_kpp_data.py::test_b40_low10_liar_journal_changed_between_card_and_launch_is_refused`).
-  Честная граница: журнал в папке блока до карточки пишет та же учётная запись — подделка ДО карточки не отличима от
-  настоящего журнала (частичная реализация, замок — отдельная учётная запись служб).
+  `kpp.is_report_name`). Всё прочее — вход шага и хэшируется, включая файлы с «отчётными» именами вроде
+  `kpp_settings.json` и отчёты прошлых шагов, даже если они записаны в журнале происхождения `kpp_returned.json`
+  (B44 P-1i-r: журнал больше ничего не исключает, `kpp.data16_of`) (тест:
+  `src/test_b39_kpp_tray.py::test_b39_low7_liar_input_data_changed_after_the_card_is_refused` → REFUSED,
+  `src/test_b40_kpp_data.py::test_b40_p1f_liar_g2_data_swapped_between_the_folder_check_and_the_copy_is_refused` → REFUSED,
+  `src/test_b41_kpp_p1g.py::test_b41_low10a_liar_g4_kpp_settings_changed_after_the_card_is_refused` → REFUSED,
+  `src/test_b44_kpp_p1k.py::test_b44_p1ir_liar_n2_past_report_swapped_after_the_card_is_refused` → REFUSED).
+- **§4.3 Журнал происхождения (B40 LOW-10, B42 P-1h, B44 P-1k).** С B44 КПП журнал `kpp_returned.json` больше
+  не пишет и ничего по нему не исключает: журнал, оставшийся от прошлых блоков, — обычный вход шага (хэшируется,
+  удерживается, его изменение → RED); журнал, записанный в копию шагом, — новый файл → RED;
+  журнал, изменённый между карточкой и запуском, → `REFUSED pkg_changed`
+  (тест: `src/test_b40_kpp_data.py::test_b40_low10_liar_step_cannot_write_the_journal_of_origin` → RED, `src/test_b42_kpp_p1h.py::test_b42_p1h_liar_h1_no_journal_at_the_card_forged_in_the_copy_is_red` → RED,
+  `src/test_b42_kpp_p1h.py::test_b42_p1h_liar_h2_journal_at_the_card_rewritten_in_the_copy_lists_old_hashes_is_red` → RED,
+  `src/test_b40_kpp_data.py::test_b40_low10_liar_journal_changed_between_card_and_launch_is_refused` → REFUSED).
+  Журнал больше ничего не освобождает от проверки, поэтому его подделка до карточки ничего не открывает.
 - **§4.4 Шаг идёт из копии, закрытой для других учётных записей (B38 P-1c, B39 P-1d).** После перепроверки под
   удержанием КПП создаёт копию в папке бота `kpp_run` рядом с `kpp.db`: сначала папка закрывается для других
   учётных записей (Windows: `icacls` — только учётная запись бота и SYSTEM, без наследования; `kpp.protect_dir`,
-  не вышло → запуска нет), затем копируются только перечисленные байты (и файлы данных), хэши копии сверяются (тест:
-  `src/test_b39_kpp_tray.py::test_b39_p1d_liar_protection_failed_nothing_runs`,
-  `src/test_b38_kpp_whitelist.py::test_b38_p1c_liar_listed_file_changed_in_the_run_copy_is_red`).
+  не вышло → `REFUSED`, запуска нет), затем копируются только перечисленные байты (и файлы данных), хэши копии
+  сверяются; файл пакета, изменённый в копии к концу шага → RED (тест:
+  `src/test_b39_kpp_tray.py::test_b39_p1d_liar_protection_failed_nothing_runs` → REFUSED,
+  `src/test_b38_kpp_whitelist.py::test_b38_p1c_liar_listed_file_changed_in_the_run_copy_is_red` → RED).
   Альтернативные потоки NTFS (`файл:поток`) обходом папки не видны; копия их не переносит.
 - **§4.5 Копия удерживается на время шага (B43 P-1i).** Файлы пакета копии и все хэшируемые входы карточки
   открываются с запретом записи (Windows: `CreateFileW` с разделением только на чтение — `kpp.PackageHold`), копия
   пересчитывается ПОД удержанием (изменённый, пропавший или добавленный файл → `REFUSED pkg_changed`, шаг не
-  запускается), удержание снимается только после проверки `kpp.after_step` (`kpp.copy_hold_paths`,
-  `kpp.copy_unchanged`; тест: `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1_order_the_step_runs_inside_the_copy_hold_of_package_and_inputs`,
-  `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1_rehash_input_swapped_before_the_hold_does_not_run`,
-  `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1p_rehash_package_file_swapped_before_the_hold_does_not_run`,
-  `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1_platform_swap_and_restore_during_the_step`).
+  запускается), законный шаг идёт внутри удержания → GREEN; удержание снимается только после проверки `kpp.after_step`
+  (`kpp.copy_hold_paths`,
+  `kpp.copy_unchanged`; тест: `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1_order_the_step_runs_inside_the_copy_hold_of_package_and_inputs` → GREEN,
+  `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1_rehash_input_swapped_before_the_hold_does_not_run` → REFUSED,
+  `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1p_rehash_package_file_swapped_before_the_hold_does_not_run` → REFUSED,
+  `src/test_b43_kpp_p1i.py::test_b43_p1i_liar_i1_platform_swap_and_restore_during_the_step` → GREEN).
   **Честная граница:** на Windows процесс той же учётной записи не может открыть удержанный файл копии на запись,
   переименовать или удалить его; вне Windows удержание — обычный дескриптор чтения, и подмена, возвращённая назад
   до конца шага, не видна (лжец `i1_platform` проверяет обе стороны). Добавить НОВЫЙ файл в копию во время шага
   процесс той же учётной записи может — это обнаруживается после шага (§4.6). Замок против той же учётной записи —
   отдельная учётная запись служб (частичная реализация: службы пока работают под LocalSystem).
-- **§4.6 Проверка после шага (B38 P-1c, B39 LOW-8, B41 P-1g).** Сначала папка блока: чужой файл или ссылка → RED
-  `pkg_changed`, и в папку блока ничего не возвращается. Затем копия без лотка: чужой файл, изменённый или пропавший
-  файл пакета → RED; изменённый или пропавший к концу шага вход карточки → RED. Только при чистом итоге в папку
-  блока возвращаются файлы данных с НОВЫМИ именами и отчёты, которые КПП вернул раньше (их можно переписать), каждый
-  — только внутрь неё и с записью в журнал происхождения. Шаг, которому нужен вывод, пишет его в `out/` или под
-  новым именем (тест: `src/test_b38_kpp_whitelist.py::test_b38_p1c_liar_file_dropped_into_the_run_copy_during_the_step_is_red`,
-  `src/test_b41_kpp_p1g.py::test_b41_p1g_liar_g6_step_rewrites_its_input_is_red_and_the_block_keeps_the_card_bytes`,
-  `src/test_b39_kpp_tray.py::test_b39_low8_liar_block_folder_changed_during_the_step_gets_nothing_back`,
-  `src/test_b41_kpp_p1g.py::test_b41_low12a_liar_dirty_result_returns_no_data_into_the_block_folder`).
-  Служебный файл с точной формой имени (`PROGRESS_b<NN>.md`, `REQUEST_*.json`), переписанный шагом, сейчас
-  возвращается в папку блока как отчёт — открытый пробел P-1j (реестр, блок КПП после Q4).
-- **§4.7 Лоток вывода (B39 P-1e).** В копии есть пустая папка `out/`: отчёты, картинки и прочий вывод шага кладутся
-  туда. После шага лоток переносится в `exchange/claude/_kpp_out/<блок>/<действие>_<время>_<код>/` — вне папок
+- **§4.6 Проверка после шага (B38 P-1c, B39 LOW-8, B41 P-1g, B44 P-1k / P-1i-r).** Сначала папка блока: чужой файл
+  или ссылка → RED `pkg_changed`. Затем копия без лотка: чужой файл, изменённый или пропавший файл пакета → RED.
+  Затем файлы данных копии вне `out/` должны совпасть с проверенными до шага ровно: НОВЫЙ файл (любое имя, регистр,
+  расширение данных, вложенная папка, служебная форма имени), изменённый (в том числе отчёт прошлого шага) или
+  пропавший → RED `pkg_changed`. В папку блока после шага не возвращается НИЧЕГО и журнал не пишется — при любом
+  итоге; единственный выход шага — лоток `out/` (§4.7) (тест: `src/test_b44_kpp_p1k.py::test_b44_p1k_liar_n1_new_json_planted_during_the_step_and_read_is_red` → RED,
+  `src/test_b44_kpp_p1k.py::test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red` → RED,
+  `src/test_b44_kpp_p1k.py::test_b44_p1ir_liar_n2_past_report_rewritten_in_the_copy_is_red_journal_untouched` → RED,
+  `src/test_b38_kpp_whitelist.py::test_b38_p1c_liar_file_dropped_into_the_run_copy_during_the_step_is_red` → RED,
+  `src/test_b41_kpp_p1g.py::test_b41_p1g_liar_g6_step_rewrites_its_input_is_red_and_the_block_keeps_the_card_bytes` → RED,
+  `src/test_b39_kpp_tray.py::test_b39_low8_liar_block_folder_changed_during_the_step_gets_nothing_back` → RED,
+  `src/test_b41_kpp_p1g.py::test_b41_low12a_liar_dirty_result_returns_no_data_into_the_block_folder` → RED).
+  Половина пробела P-1j «служебный файл, переписанный шагом, возвращается в папку блока» закрыта этим правилом:
+  возврата больше нет. Открытым остаётся другое: служебные файлы ПАПКИ БЛОКА (`REQUEST_*.json`, `PROGRESS_b<NN>.md`,
+  флаги запуска) в хэш карточки не входят — открытый пробел P-1j (реестр, блок КПП после Q4).
+- **§4.7 Лоток вывода (B39 P-1e, B44 P-1k).** В копии есть пустая папка `out/`: отчёты, картинки и прочий вывод
+  шага кладутся только туда (вывод в лотке → GREEN, чужой файл вне лотка → RED); её полный путь шаг получает в
+  переменной окружения `OKO_KPP_OUT` (`kpp.OUT_ENV`). После шага лоток переносится в `exchange/claude/_kpp_out/<блок>/<действие>_<время>_<код>/` — вне папок
   блоков, оттуда ничего не запускается. Шаг запускается с `PYTHONDONTWRITEBYTECODE=1` (тест:
-  `src/test_b39_kpp_tray.py::test_b39_p1e_liar_non_data_outside_the_tray_is_still_red`,
-  `src/test_b39_kpp_tray.py::test_b39_p1e_tray_reports_and_pictures_leave_the_block_folder`).
+  `src/test_b39_kpp_tray.py::test_b39_p1e_liar_non_data_outside_the_tray_is_still_red` → RED,
+  `src/test_b39_kpp_tray.py::test_b39_p1e_tray_reports_and_pictures_leave_the_block_folder` → GREEN,
+  `src/test_b44_kpp_p1k.py::test_b44_p1k_output_in_the_tray_stays_green_and_leaves_the_block_folder` → GREEN).
+  Скрипты блоков пока пишут отчёты рядом с собой: под КПП такой запуск даёт RED, пока скрипт не пишет в
+  `OKO_KPP_OUT` (частичная реализация: блоки запускаются вне КПП).
 - **§4.8 Пакетная подпись (B38, B39 C-B1).** `/consent all` показывает карточку обычных строк блока: на каждую
   строку — вид изменения, путь, причина (до 80 символов) и первые 8 знаков версии, плюс код пакета. Строки **красной
   зоны** (`guarded_change`, всё под `.github/`, модули сторожа, workflow и согласий) в этот пакет не входят никогда:
@@ -169,16 +180,15 @@ B43: `src/test_b42_docs_section4.py`, `src/test_b43_docs_claims.py`).
   Ed25519; все печати пакета записываются одной записью (сбой посередине — печатей пакета нет, ответ можно
   повторить). Изменение набора, код другого пакета, строки двух блоков, неподтверждённый ключ — ничего не подписано.
   Ответ `0` записывает отказы, но строки остаются открытыми (`src/consent_bot.py`, `src/consent_handler.py`
-  `answer_live_batch`; тест: `src/test_b38_consent_batch.py::test_b38_batch_liar_set_changed_after_the_card_signs_nothing`,
-  `src/test_b38_consent_batch.py::test_b38_batch_liar_unconfirmed_key_signs_nothing`,
-  `src/test_b39_consent_zones.py::test_b39_cb1_liar_ordinary_answer_never_seals_a_red_line`).
+  `answer_live_batch`; тест: `src/test_b38_consent_batch.py::test_b38_batch_liar_set_changed_after_the_card_signs_nothing` → NOT_SIGNED,
+  `src/test_b38_consent_batch.py::test_b38_batch_liar_unconfirmed_key_signs_nothing` → NOT_SIGNED,
+  `src/test_b39_consent_zones.py::test_b39_cb1_liar_ordinary_answer_never_seals_a_red_line` → NOT_SIGNED).
 
 ### По-человечески
 
 Кнопка в телефоне запускает только то, что было в одобренном списке, и с теми же входными данными, что были на
 карточке. Шаг работает с отдельной копией, закрытой для других учётных записей; на время шага файлы копии закрыты на
 запись (на Windows). Если под той же учётной записью в копию подкинули новый файл или подмена осталась к концу шага,
-квитанция покраснеет и в папку блока ничего не вернётся — это сигнализация, а не замок; полный замок — отдельная
-учётная запись служб. Отчёты и картинки шага не пропадают — они лежат в
-отдельном лотке. Подпись блока — два ответа: обычные строки одним пакетом, строки красной зоны — отдельным пакетом,
+квитанция покраснеет — это сигнализация, а не замок; полный замок — отдельная учётная запись служб. В папку блока
+шаг не возвращает ничего и никогда: отчёты и картинки шага кладутся только в отдельный лоток. Подпись блока — два ответа: обычные строки одним пакетом, строки красной зоны — отдельным пакетом,
 где каждая строка видна целиком.

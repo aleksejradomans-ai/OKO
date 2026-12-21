@@ -508,10 +508,10 @@ for n in (50_000, 200_000):
     for name, body in cases.items():
         t = "Сохранил " + body
         best = None
-        for _ in range(3):
-            t0 = time.perf_counter()
-            rc.check(t, roots=[sys.argv[2]])
-            dt = time.perf_counter() - t0
+        for _ in range(5):                              # B44b selfrun#8: best of 5 (was 3), limit unchanged
+            t0 = time.process_time()                    # B44b: CPU time of THIS child, not the wall clock (a loaded
+            rc.check(t, roots=[sys.argv[2]])            # PC -- selfrun, CI runner -- stretches the wall clock, not the
+            dt = time.process_time() - t0               # parser's own work; a quadratic parser still burns the CPU)
             best = dt if best is None else min(best, dt)
         worst[f"{n}:{name}"] = round(best, 4)
 print(json.dumps(worst))
@@ -520,7 +520,7 @@ print(json.dumps(worst))
 
 def test_fix6_d24_pathological_one_line_answers_are_parsed_fast(tmp_path):
     """D-24: 50 and 200 KB answers in ONE line (no newline), spaces / slashes / drive starts, with and without the
-    `sha256` marker or a bare hex (after / before): every check < 0.2 s (best of 3). Measured in a child process with a timeout, so a
+    `sha256` marker or a bare hex (after / before): every check < 0.2 s CPU time of the child (best of 5, B44b selfrun#8: was 3; B44b: was the wall clock). Measured in a child process with a timeout, so a
     quadratic parser makes this test red instead of hanging the suite (fix5 regex: 10 KB + marker took minutes)."""
     import subprocess
     import sys
@@ -800,3 +800,49 @@ def test_mode_tag_absent_without_expiry_and_after_lock(talk_env):
     st.stop(7)                                                  # /lock reply already names the mode
     _say("ещё")
     assert [s.startswith("[режим") for s in sent] == [False, False]
+
+
+def test_b44b_timing_child_measures_cpu_time_not_the_wall_clock():
+    """B44b (selfrun #3, 19.12): the wall clock went red under load (4807/1, next run 4808/0). The limit stays 0.2 s;
+    only the clock changes -- the property: no wall-clock reading in the child, the CPU clock of the child is used."""
+    assert "time.process_time()" in _TIMING_CHILD and "perf_counter" not in _TIMING_CHILD and "time.time()" not in _TIMING_CHILD
+    import inspect
+    assert "v >= 0.2" in inspect.getsource(test_fix6_d24_pathological_one_line_answers_are_parsed_fast)
+
+
+def test_b44b_timing_child_takes_the_best_of_5_with_the_same_limit():
+    """B44b selfrun#8 (20.12): one red of three on the PC (CPU clock, laptop under a 3 h load). The limit stays 0.2 s of
+    CPU; only more samples are taken (best of 5). A parser slow in EVERY sample stays red (liar below)."""
+    import inspect
+    assert "for _ in range(5):" in _TIMING_CHILD and "for _ in range(3):" not in _TIMING_CHILD
+    assert "best = dt if best is None else min(best, dt)" in _TIMING_CHILD
+    assert "v >= 0.2" in inspect.getsource(test_fix6_d24_pathological_one_line_answers_are_parsed_fast)
+
+
+def _child_with(tmp_path, stub: str):
+    import subprocess
+    import sys
+    child = _TIMING_CHILD.replace("import receipts as rc", "import receipts as rc\n" + stub + "\nrc.check = _stub")
+    cp = subprocess.run([sys.executable, "-I", "-c", child, str(Path(rc.__file__).resolve().parent), str(tmp_path / "root")],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    return json.loads(cp.stdout.strip().splitlines()[-1])
+
+
+def test_b44b_liar_a_parser_that_burns_the_cpu_is_still_red(tmp_path):
+    """A parser that spends 0.25 s of CPU on the 200 KB lines with the marker -> those cases >= 0.2 -> the test is red."""
+    worst = _child_with(tmp_path, "def _stub(t, roots=None):\n"
+                                  "    if len(t) > 150_000 and ' sha256 ' in t:\n"
+                                  "        e = time.process_time() + 0.25\n"
+                                  "        while time.process_time() < e:\n"
+                                  "            pass")
+    slow = {k for k, v in worst.items() if v >= 0.2}
+    assert len(worst) == 56 and len(slow) == 7 and all(k.startswith("200000:") and "+marker" in k for k in slow), worst
+
+
+def test_b44b_counter_waiting_is_not_parsing(tmp_path):
+    """The point of the change: the same 0.25 s spent WAITING (a loaded PC, a sleep) is not the parser's work -> green."""
+    worst = _child_with(tmp_path, "def _stub(t, roots=None):\n"
+                                  "    if len(t) > 150_000 and ' sha256 ' in t:\n"
+                                  "        time.sleep(0.25)")
+    assert len(worst) == 56 and not {k: v for k, v in worst.items() if v >= 0.2}, worst

@@ -68,7 +68,9 @@ def entry_problem(key: str, v: tuple, r, block: str = "", now=None, used: dict =
         return "entry_of_another_block"
     if now is not None:
         import datetime as dt
-        age = (now - dt.datetime.fromisoformat(r["ts"])).total_seconds() / 86400.0
+        # B44-2: one scale -- both sides aware UTC
+        now_u = now.astimezone(dt.timezone.utc) if now.tzinfo else now.replace(tzinfo=dt.timezone.utc)
+        age = (now_u - cs.ts_utc(r["ts"])).total_seconds() / 86400.0
         if age > sg.TTL_DAYS:
             return "entry_expired"
         if age < -1:
@@ -133,7 +135,8 @@ def check(new: list, old: list, db, block: str, now, ledger: str, seals: str, re
     """B34 attempt 3 (fix 4): every added line needs (a) a journal entry bound to the line (entry_problem), (b) a SEAL
     that verifies with the PINNED key (pinned_key: snapshot key + Operator-confirmed fingerprint; a courier --pub is
     only compared, never trusted), names --block, carries the file version of the key's path in --rev, and an
-    issued_at within TTL_DAYS of THIS PC clock (not in the future); (c) an entry not in --ledger. --block, --ledger,
+    issued_at within TTL_DAYS of THIS PC clock (not in the future); (c) an entry not in --ledger; (d) B44b: a seal
+    block that --ledger does not already hold (one-shot block, the guard's block_already_used). --block, --ledger,
     --seals, --rev are mandatory (missing -> error, never an empty default)."""
     if not block or not sg._BLOCK_RE.match(block):
         return 2, {"error": "--block Bnn is required", "decision": "STOP"}
@@ -158,7 +161,7 @@ def check(new: list, old: list, db, block: str, now, ledger: str, seals: str, re
     now_utc = now.astimezone(dt.timezone.utc) if now.tzinfo else now.replace(tzinfo=dt.timezone.utc)
     bad = []
     for k, x in sorted(added.items()):
-        why = entry_problem(k, x, found.get(x[3]), block, now.replace(tzinfo=None) if now.tzinfo else now, used)
+        why = entry_problem(k, x, found.get(x[3]), block, now_utc, used)
         if not why:
             s = sigs.get(k)
             if key is None:
@@ -169,6 +172,8 @@ def check(new: list, old: list, db, block: str, now, ledger: str, seals: str, re
                 why = "bad_seal"
             elif s[0] != block:
                 why = "seal_of_another_block"
+            elif s[0] in set(used.values()):
+                why = "seal_block_already_used"        # B44b: mirror of the guard rule block_already_used (one-shot block)
             elif s[2] != versions.get(sg.key_path(k), "deleted"):
                 why = "seal_of_another_version"
             elif (now_utc - sg._ts(s[1])).total_seconds() > sg.TTL_DAYS * 86400:
@@ -200,7 +205,7 @@ def main(argv=None) -> int:
         _out({"cmd": "check-lines", "error": "usage", "decision": "STOP"})
         return 2
     import datetime as dt
-    now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now()
+    now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now(dt.timezone.utc)   # B44-2: UTC
     rc, obj = check(a.new, a.old, Path(a.db) if a.db else None, a.block, now, a.ledger, a.seals, Path(a.repo), a.rev,
                     a.pub)
     _out({"cmd": "check-lines", **obj})

@@ -77,7 +77,7 @@ def test_b43_p1i_liar_i1_order_the_step_runs_inside_the_copy_hold_of_package_and
     rels = {p.relative_to(run).as_posix() for p in hold.paths}
     assert set(kpp.package_files(env.root, "b35")) <= rels          # P-1i-p: the package of the copy
     assert "config.json" in rels                                    # P-1i: the input of the card
-    assert kpp.request_name("b35", "SELFRUN") not in rels           # a service file is not held
+    assert kpp.request_name("b35", "SELFRUN") in rels               # B44 P-1k / P-1i-r: every data file is held
     assert not run.exists()
 
 

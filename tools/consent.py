@@ -28,7 +28,9 @@ def main(argv=None) -> int:
     ap.add_argument("--db", default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
     a1 = sub.add_parser("add")
-    a1.add_argument("--ts", required=True)
+    a1.add_argument("--ts", required=True,
+                    help="time of the answer, ISO 8601 WITH a zone: UTC '...Z' / '...+00:00' or the local offset "
+                         "('2026-12-18T10:47:00+01:00'); a time without a zone is refused (B44-2)")
     a1.add_argument("--source", required=True, choices=cs.SOURCES)
     a1.add_argument("--question-id", required=True)
     a1.add_argument("--answer", required=True, type=int, choices=(0, 1))
@@ -51,6 +53,9 @@ def main(argv=None) -> int:
     db = Path(a.db) if a.db else None
     try:
         if a.cmd == "add":
+            if cs.is_legacy_ts(a.ts):
+                raise cs.ConsentError("--ts: укажите пояс (UTC 'Z' / '+00:00' или смещение) -- время без пояса "
+                                      "не записывается (B44-2)")
             e = {"ts": a.ts, "ts_exact": not a.ts_approx, "source": a.source, "question_id": a.question_id,
                  "answer": a.answer, "question_code": a.code, "task": a.task, "origin": a.origin}
             if a.question_text is not None:
@@ -64,6 +69,9 @@ def main(argv=None) -> int:
             evs = json.loads(Path(a.json).read_text(encoding="utf-8-sig"))
             if not isinstance(evs, list):
                 raise cs.ConsentError("список записей")
+            bad = [i for i, ev in enumerate(evs) if not isinstance(ev, dict) or cs.is_legacy_ts(ev.get("ts"))]
+            if bad:                                     # B44-2: every row of the file carries its zone
+                raise cs.ConsentError(f"ts без пояса в записях {bad[:5]} -- укажите UTC 'Z' / '+00:00' или смещение")
             r = cs.add_many(evs, db)
             _out({"cmd": "add-file", "records": r["records"], "new": r["new"]})
             return 0

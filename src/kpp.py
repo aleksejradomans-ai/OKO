@@ -488,8 +488,9 @@ def data16_of(data: dict, returned: dict) -> str:
     and without the files after_step returned UNCHANGED (rel listed in the journal with the same sha16). A returned
     file that was edited afterwards is hashed like any input. The journal file itself is hashed: only after_step writes
     it, so a change between card and launch is a change of the inputs."""
-    rows = sorted((r, h) for r, h in data.items()
-                  if not is_report_name(Path(r).name) and returned.get(r) != h)
+    # B44 P-1i-r (audit B43): a report a past step left is an input of the next one like any other data file -- the
+    # journal of origin no longer excludes anything (the `returned` argument is kept for the callers, not used).
+    rows = sorted((r, h) for r, h in data.items() if not is_report_name(Path(r).name))
     return sha16_bytes(cs.canonical({"data": rows}))
 
 
@@ -639,10 +640,8 @@ def make_run_copy(block_d: Path, files: dict, base: Path, want_data16: Optional[
         data = _data_files(run, skip)                 # B40 P-1f: hashes of what the step will actually read
         if want_data16 is not None and data16_of(data, read_returned(run)) != want_data16:
             raise OSError("data copy differs from the card")
-        ret = read_returned(run)                      # B41 P-1g (b): the hashed inputs of the copy read-only like
-        for rel, h in data.items():                   # the package (same account: detection; the check is after_step)
-            if not is_report_name(Path(rel).name) and ret.get(rel) != h:
-                os.chmod(run / rel, stat.S_IREAD)
+        for rel in data:                              # B41 P-1g (b) + B44 P-1k: every data file of the copy read-only
+            os.chmod(run / rel, stat.S_IREAD)         # (same account: detection; the check is after_step)
         (run / OUT_DIR).mkdir(exist_ok=True)
         return run, data
     except OSError:
@@ -655,11 +654,9 @@ def copy_hold_paths(run: Path, files: dict, data_before: dict, returned_before: 
     every package file of the copy and every input of the card (the data files data16_of hashes: not a KPP service
     file, not a report returned unchanged earlier). Reports and new files are not held: a step may rewrite a report
     and writes its output to out/ or under a new name."""
-    paths = [Path(run) / rel for rel in sorted(files)]
-    for rel, h in sorted(data_before.items()):
-        if not is_report_name(Path(rel).name) and returned_before.get(rel) != h:
-            paths.append(Path(run) / rel)
-    return paths
+    # B44 P-1i-r / P-1k: EVERY data file of the copy is held -- reports of past steps and service files included; the
+    # only output of a step is the tray out/ (returned_before is kept for the callers, not used).
+    return [Path(run) / rel for rel in sorted(files)] + [Path(run) / rel for rel in sorted(data_before)]
 
 
 def copy_unchanged(run: Path, files: dict, data_before: dict) -> bool:
@@ -687,8 +684,10 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
     """B38 P-1c + B39: the perimeter once more AFTER the step. Order (B39 LOW-8): 1 the block folder is checked first
     -- a foreign file / link there -> pkg_changed and NOTHING is copied back; 2 the output tray out/ of the copy is moved
     to out_dest (outside every block folder, never executed; any file type -- reports, pictures); 3 the copy without out/:
-    a foreign file / link, a listed file changed or gone -> pkg_changed; 4 only for a clean result the new / changed
-    inert data files go back into the block folder, each target resolved inside it. -> '' | 'pkg_changed'.
+    a foreign file / link, a listed file changed or gone -> pkg_changed; 4 B44 P-1k / P-1i-r (audit B43): the data files
+    of the copy outside out/ must be exactly those of the check -- a new one (any name, any case, any data extension,
+    any sub-folder), a changed or a gone one -> pkg_changed. NOTHING goes back into the block folder and the journal of
+    origin is never written: the only output of a step is the tray out/ (path in OKO_KPP_OUT). -> '' | 'pkg_changed'.
     B42 P-1h (audit B41): what counts as "returned earlier" is decided ONLY from returned_before -- the journal parsed
     from the copy BEFORE the step (bytes checked against the card by make_run_copy) -- never from the copy after the
     step (the step or anything of the same account may have written it). None (direct callers): the journal of the
@@ -718,43 +717,22 @@ def after_step(block_d: Path, run: Path, files: dict, data_before: dict, listed_
     if bad:
         return bad
     skip = {_key(Path(r)) for r in files}
-    back = {}
-    prior = dict(read_returned(block_d) if returned_before is None else returned_before)   # B42 P-1h: never the copy
     try:
         now = _data_files(run, skip)
-        if input_changed(data_before, now, prior):
-            return "pkg_changed"                          # B41 P-1g: an input of the card changed during the step
-        for rel, h in now.items():
-            if _key(Path(rel)) == _key(Path(RETURNED_JOURNAL)):   # B40 LOW-10 / B41 NOTE-10: no journal by any case
-                continue
-            if data_before.get(rel) != h:
-                dst = Path(block_d) / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if not _inside(dst, block_d):             # B39 LOW-8: never write outside the block folder
-                    return "pkg_changed"
-                shutil.copyfile(run / rel, dst)
-                back[rel] = h
-        if back:
-            write_returned(block_d, back, prior)
     except OSError:
         return "pkg_changed"
-    return ""
+    if input_changed(data_before, now, returned_before or {}):
+        return "pkg_changed"          # B44 P-1k / P-1i-r: a new, changed or gone data file outside out/ -> RED
+    return ""                         # B44 P-1k: nothing goes back into the block folder, the journal is not written
 
 
 def input_changed(before: dict, now: dict, returned: dict) -> list:
-    """B41 P-1g (audit B40, g5 / g6): the inputs of the card are the data files of the copy that data16_of hashes
-    (not a KPP service file, not a report returned unchanged by an earlier step). Such a file changed or gone in the
-    copy after the second check -- by the step or by anything else of the same account -- cannot be told apart from a
-    swap, so it is never returned as a report: the result is RED and nothing goes back. A step writes its output to
-    out/ or under a NEW name (returned and journaled as before); a report returned earlier may be rewritten.
-    -> sorted list of the changed inputs ([] = clean)."""
-    bad = []
-    for rel, h in before.items():
-        if is_report_name(Path(rel).name) or returned.get(rel) == h:
-            continue
-        if now.get(rel) != h:
-            bad.append(rel)
-    return sorted(bad)
+    """B41 P-1g + B44 P-1k / P-1i-r (audit B43): the data files of the copy outside out/ after the step against the
+    ones checked before it. Changed, gone or NEW -- whatever the name (service shape, a report returned by an earlier
+    step, an unseen name) -- cannot be told apart from a swap or a planted input, so the result is RED and nothing goes
+    back. The output of a step is the tray out/ only. `returned` is kept for the callers and not used.
+    -> sorted list of the differing relative paths ([] = clean)."""
+    return sorted(rel for rel in set(before) | set(now) if before.get(rel) != now.get(rel))
 
 
 def _receipt_path(out_dest: Path) -> Path:
@@ -1020,10 +998,14 @@ def launch_env(environ) -> dict:
     return env
 
 
+OUT_ENV = "OKO_KPP_OUT"                              # B44 P-1k: absolute path of the tray out/ given to the step
+
+
 def _default_launcher(script: Path, cwd: Path, log_path: Path, timeout_s: int) -> tuple:
     """cmd.exe /d /c <script> in the block folder, no shell string, no elevation, secrets stripped from the
     environment; output to a log file in the block folder (never to the receipt). -> (returncode, output text)."""
     env = launch_env(os.environ)
+    env[OUT_ENV] = str(Path(cwd) / OUT_DIR)          # B44 P-1k: the only place a step may write its output
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with open(log_path, "wb") as lf:
         p = subprocess.run(["cmd.exe", "/d", "/c", str(script)], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=lf,
@@ -1117,7 +1099,7 @@ class Kpp:
         row's question_sha16 is the sha16 of the signed line body, so the signers are bound to the consent chain."""
         if event not in self.JOURNAL_EVENTS:
             raise rc.JournalError("event")
-        pc = dt.datetime.now()
+        pc = dt.datetime.now(dt.timezone.utc)   # B44-2: recorded_at in UTC
         exact = tg_time is not None
         t = tg_time if exact else dt.datetime.now(dt.timezone.utc)
         if t.tzinfo is not None:
@@ -1654,6 +1636,8 @@ class Kpp:
                 elif post:
                     result, code = "RED", post
             except Exception:  # noqa: BLE001 -- a broken launch is RED internal, never GREEN
+                # B44 S1-a (audit B43 NOTE): the result is explicit AND the cause reaches the log
+                _log.exception("[KPP] launch failed block=%s action=%s -> RED internal", d.block, d.action)
                 result, code = "RED", "internal"
             dur = int(round(self.clock() - t0))
             con.execute("UPDATE launch SET ended_at = ?, result = ?, code = ? WHERE id = ?",

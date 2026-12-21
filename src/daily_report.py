@@ -379,7 +379,7 @@ def journal(trigger: str, rep: Report, *, initiated_by: str, tg_time=None, conse
     """One consent.db row + one signed line: trigger, Telegram + PC time, fields "нет данных", result code, LLM none."""
     import consent as cs
     db = Path(consent_db) if consent_db else cs.default_db()
-    pc = dt.datetime.now()
+    pc = dt.datetime.now(dt.timezone.utc)   # B44-2: recorded_at in UTC
     try:
         body = rc.journal_body("report", rep.code, initiated_by=initiated_by, checked_by_model="none",
                                confirmed_by_human="no",
