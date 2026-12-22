@@ -1517,11 +1517,19 @@ def split_reply(text: str, limit: int = MAX_MSG_LEN) -> list:
     return [PART_LABEL.format(i=i + 1, n=n) + b for i, b in enumerate(bodies)]
 
 
+PARTS_BROKEN = "Ответ доставлен не полностью: частей {sent} из {n}. Не подписывайте по нему, запросите карточку заново."
+
+
 async def reply_in_parts(message, text: str) -> int:
-    """Send text as split_reply parts, in order. -> number of messages sent."""
-    parts = split_reply(text)
-    for part in parts:
-        await message.reply_text(part)
+    """Send text as split_reply parts, in order, each with the transport retry. -> number of parts delivered.
+    B45b (audit B45-5): the package code stands in the first part, so a broken delivery must never look complete:
+    the first part that is not delivered stops the sending and the owner is told not to sign."""
+    parts, user_id = split_reply(text), getattr(getattr(message, "from_user", None), "id", None)   # id: log only
+    for i, part in enumerate(parts):
+        if not await _reply_with_retry(message, part, user_id):
+            logger.warning("[PARTS] delivery broken sent=%d of=%d", i, len(parts))
+            await _reply_with_retry(message, PARTS_BROKEN.format(sent=i, n=len(parts)), user_id)
+            return i
     return len(parts)
 
 
@@ -3316,8 +3324,8 @@ def update_date(update) -> tuple:
 # against the wall clock NOW, not from an event of this process (start / moment of handling). After the PC sleeps
 # without a restart, the night queue is dated AFTER the start and used to pass the boot filter. Class invariant: an
 # update is handled only if 0 - FUTURE_SKEW_S <= now_utc - its date <= MAX_UPDATE_AGE_S (a press: the date of its
-# card). Sleep, a pause or a slow handler never extend the life of a command. The date of a passing update is put
-# into tv_bot_handler.MSG_TS so a confirmation ticket compares MESSAGE dates (question -> «да» <= CONFIRM_TTL_S).
+# card, or a press proved live, see B45b below). tv_bot_handler checks the age again right before a command is sent, so
+# a sleep inside the handling does not extend the life of a command. The date of a passing update is put into tv_bot_handler.MSG_TS so a confirmation ticket compares MESSAGE dates (question -> «да» <= CONFIRM_TTL_S).
 MAX_UPDATE_AGE_S = tv_bot_handler.MAX_MSG_AGE_S     # one source of the thresholds (Operator Q2=[1]: 120 s / 30 s)
 FUTURE_SKEW_S = tv_bot_handler.FUTURE_SKEW_S
 
@@ -3340,19 +3348,82 @@ def update_fresh(d, now_ts=None) -> tuple:
     return True, ""
 
 
+# B45b (audit 6c08297, B45-1 / B45-2 / B45-6). Freshness must stop OLD will, not the fresh will of the owner, and a
+# refusal is never silent for the owner:
+#   press on an old card -- a CallbackQuery has no date of its own, so the age of the card says nothing about the press.
+#       Telegram accepts answerCallbackQuery only for a recent press: the press is live only if that call succeeds NOW
+#       (any error, incl. transport -> refused). The card keeps its own lifetime (KPP: one-time nonce, 60 min).
+#   refused as too old / from the future -- one short answer in the owner's own private chat (rate-limited). A stranger,
+#       a group, or an update from before the start of this process: no Telegram call at all, as before (R1, D-06).
+#   an error inside the filter -> the update stops here (fail-closed), it never falls through to the handlers.
+STALE_NOTICE_GAP_S = {"press": 5.0, "message": 60.0}
+_STALE_NOTICE_AT: dict = {}
+
+
+async def _press_is_live(q) -> bool:
+    """-> True only if Telegram accepts the answer to this press now (a press queued during a sleep is refused)."""
+    try:
+        return await q.answer() is True
+    except Exception as e:  # noqa: BLE001 -- not proved live = refused
+        logger.warning("[B45b] press not proved live: %s", type(e).__name__)
+        return False
+
+
+def stale_text(what: str, why: str, d) -> str:
+    age = _now_utc_ts() - d.timestamp() if d is not None else 0.0
+    if why == "from_future":
+        return f"Не выполнено: часы ПК отстают от Telegram на {int(-age)} с. Проверьте время на ПК и отправьте заново."
+    if what == "press":
+        return "Кнопка не сработала: нажатие устарело. Ничего не запущено и не отклонено. Нажмите ещё раз."
+    return (f"Не выполнено: сообщение обработано только через {max(2, int(age // 60))} мин "
+            "(бот был занят, ПК спал или часы ПК спешат). Отправьте заново.")
+
+
+async def _stale_notice(update, context, what: str, why: str, d) -> None:
+    """One answer to the owner in the owner's own private chat; never raises, never more often than the gap."""
+    try:
+        user_id = getattr(getattr(update, "effective_user", None), "id", None)
+        if not _owner_chat_ok(update, user_id):
+            return
+        now, last = time.monotonic(), _STALE_NOTICE_AT.get(what)
+        if last is not None and now - last < STALE_NOTICE_GAP_S[what]:
+            return
+        _STALE_NOTICE_AT[what] = now
+        await context.bot.send_message(chat_id=user_id, text=stale_text(what, why, d))
+    except Exception as e:  # noqa: BLE001 -- the refusal itself does not depend on the notice
+        logger.warning("[B45b] stale notice not sent: %s", type(e).__name__)
+
+
 async def drop_stale_updates(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """group -3: an update dated before the start of this process, without a date, older than MAX_UPDATE_AGE_S or
-    more than FUTURE_SKEW_S in the future stops here (no handler runs)."""
+    more than FUTURE_SKEW_S in the future stops here (no handler runs). A press on an older card passes only if the
+    press itself is proved live. Any error in the check stops the update too."""
+    try:
+        await _freshness_gate(update, context)
+    except ApplicationHandlerStop:
+        raise
+    except Exception as e:
+        logger.error("[B45b] freshness check failed, update stopped: %s", type(e).__name__)
+        raise ApplicationHandlerStop from e
+
+
+async def _freshness_gate(update, context) -> None:
     kind, d = update_date(update)
     boot = _BOOT_UTC["ts"]
     if boot is None or d is None or d < boot:
         logger.warning("[R1] stale update dropped kind=%s", kind)
         raise ApplicationHandlerStop
     fresh, why = update_fresh(d)
+    ts, what = d.timestamp(), "press" if kind == "callback_query" else "message"
+    if not fresh and what == "press" and why == "too_old":
+        q = update.callback_query
+        if _owner_chat_ok(update, getattr(getattr(q, "from_user", None), "id", None)) and await _press_is_live(q):
+            fresh, ts = True, _now_utc_ts()              # the press is of now; the card is only its carrier
     if not fresh:
         logger.warning("[TS-1b] stale update dropped kind=%s why=%s", kind, why)
+        await _stale_notice(update, context, what, why, d)
         raise ApplicationHandlerStop
-    tv_bot_handler.MSG_TS.set(d.timestamp())
+    tv_bot_handler.MSG_TS.set(ts)
 
 
 # --- B35-UNSUP (addendum1 sec 3; task_b35_FINAL sec 2 step 4): Telegram is NOT a media channel ---------------------

@@ -1,4 +1,7 @@
-# B45 consent lines (src/consent_sig.py): key | reason | date | code | entry_sha16 of the live Telegram answer.
+# B45b consent lines (src/consent_sig.py): key | reason | date | code | entry_sha16 of the live Telegram answer.
 # Every line is sealed in consent_sig.txt by the live handler; one-shot ledger consent_used.txt.
-guarded_change:src/tv_bot_handler.py::<module>@1305e83fe62dfa5009552c9acea1e7d0 | B45 TS-1b: msg_fresh 120/30 s in handle(); yes-ticket by MESSAGE dates <= 90 s, else stale_answer | 2026-12-22 | b45_tvh_fresh | b17b34c819a04a5d
-map_import_changed:src/bot.py::<module>@f18170c8cd45cdb4292f2541d60972d5 | B45 TS-1b: update_fresh in the group -3 filter (age by wall clock); /consent reply in parts <= 4000 | 2026-12-22 | b45_imp_bot | 7116bf85ce022d01
+guarded_change:docs/INVARIANTS.md::<module>@bb6a446d064e3ae5b0b97d4c5dfea226 | B45b: new red rule INV-24 (only fresh will is executed: 120/30/90 s, live press, refusal is answered); other rules unchanged | 2026-12-22 | b45b_inv24_rule | 316dc9f6bb0b7fc8
+guarded_change:docs/control_map.csv::<module>@92414f9d048525800299e7ca6d91f63d | B45b: row INV-24 added; INV-22 gets the 19 tests of B43 / B44; evidence = CI run 51021348922 on 6c08297 | 2026-12-22 | b45b_map_rows | 52f9831eaabf1b78
+guarded_change:src/tv_bot_handler.py::<module>@99838b0e46d20a50f9de76809deb9720 | B45b (B45-3): the age of the command is checked again right before each of the 3 sendings to the TV | 2026-12-22 | b45b_tvh_resend | b59228ff3ab78bc7
+map_import_changed:src/bot.py::<module>@e852801f70170398537742107e2d30e4 | B45b (B45-1/2/5/6): press on an old card only if Telegram accepts it now; refusals answered; broken card says do not sign | 2026-12-22 | b45b_imp_bot | 9297681ece222fbb
+map_new_known_gap:docs/control_map.csv::INV-24@92414f9d048525800299e7ca6d91f63d | B45b: declared gaps of INV-24: long KPP step holds the queue, press window not measured live, PC clock hours behind | 2026-12-22 | b45b_inv24_gap | 7d41d1b22ecd2ce5

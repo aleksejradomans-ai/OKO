@@ -114,6 +114,20 @@ def msg_fresh(msg_ts: "float | None", now_ts: "float | None" = None) -> tuple:
     return True, ""
 
 
+def stale_now(user_id) -> str:
+    """-> refusal text if the message being handled is not fresh NOW, else "". Called at the entry of handle() and again
+    right before every _execute (B45b, audit B45-3: the PC may sleep between the entry and the sending)."""
+    mts = MSG_TS.get()
+    if mts is None:
+        return ""
+    fresh, why = msg_fresh(mts)
+    if fresh:
+        return ""
+    logger.warning("[TV_BOT] stale message refused: %s user=%s", why, user_id)
+    shadow_event("error", err="cancel")
+    return "Команда устарела и не выполнена. Отправьте её заново."
+
+
 def command_hash(command: Command) -> str:
     """sha256 of what the confirmed command will do: kind, name, needs_confirm, meta, the run function's name."""
     run = getattr(command, "run", None)
@@ -377,13 +391,9 @@ def handle(
     """
     store = DEFAULT_PENDING if pending is None else pending
     ids = frozenset(int(x) for x in admin_ids) if admin_ids is not None else _default_admin_ids()
-    mts = MSG_TS.get()
-    if mts is not None:                                   # B45 TS-1b: second layer behind bot.drop_stale_updates
-        fresh, why = msg_fresh(mts)
-        if not fresh:
-            logger.warning("[TV_BOT] stale message refused: %s user=%s", why, user_id)
-            shadow_event("error", err="cancel")
-            return "Команда устарела и не выполнена. Отправьте её заново."
+    stale = stale_now(user_id)                            # B45 TS-1b: second layer behind bot.drop_stale_updates
+    if stale:
+        return stale
     moment = time.monotonic() if now is None else now
     sessions = DEFAULT_SIGNS if signs is None else signs   # последний параметр для «+1» / «−2»
 
@@ -418,6 +428,9 @@ def handle(
         elif payload.lower() in CONFIRM_WORDS:
             assert command is not None
             logger.info("[TV_BOT] подтверждено user=%s cmd=%s", user_id, command.name)
+            stale = stale_now(user_id)      # B45b: again, right before the command is sent
+            if stale:
+                return stale
             answer = _execute(command, tv_factory)   # подтверждённая опасная команда (правила)
             sessions.note(user_id, command, answer, moment)
             return answer
@@ -444,6 +457,9 @@ def handle(
         logger.info("[TV_BOT] знак: выполняется user=%s cmd=%s", user_id, command.name)
         param = tv_commands.sign_param(command.name) or ""
         understood = f"Понял как «{tv_commands.sign_phrase(param, sign.delta)}». " if param else ""
+        stale = stale_now(user_id)      # B45b: again, right before the command is sent
+        if stale:
+            return stale
         _INTENT.src = "rule"      # разбор правилами (Σ: класс оценки намерения)
         try:
             answer = _execute(command, tv_factory)
@@ -495,6 +511,9 @@ def handle(
 
     logger.info("[TV_BOT] выполняется user=%s cmd=%s kind=%s",
                 user_id, command.name, command.kind)
+    stale = stale_now(user_id)      # B45b: again, right before the command is sent
+    if stale:
+        return stale
     _INTENT.src = "model" if understood else "rule"   # класс оценки намерения (сигнатура _execute прежняя)
     try:
         answer = _execute(command, tv_factory)

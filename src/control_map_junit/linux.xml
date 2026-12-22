@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 49570516332 (sha 7d867a0f2c503fba303f6a55d2dfa03a49fd1d79) -->
-<testsuites name="pytest tests"><testsuite name="pytest" tests="445" cases_sha16="174e9e2c48422e5a">
+<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51021348922 (sha 6c08297f15224e36db5d4541c9d07d0b3bce87d6) -->
+<testsuites name="pytest tests"><testsuite name="pytest" tests="506" cases_sha16="761559c5268ecc9e">
 <testcase classname="src.test_abstraction_layer" name="test_d1_guarded_decide_isolates_all_kernel_errors" />
 <testcase classname="src.test_abstraction_layer" name="test_M16_any_threshold_no_data_not_execute" />
 <testcase classname="src.test_abstraction_layer" name="test_contract_nan_input_never_execute" />
@@ -391,6 +391,42 @@
 <testcase classname="src.test_b42_kpp_p1h" name="test_b42_p1h_liar_h2_journal_at_the_card_rewritten_in_the_copy_lists_old_hashes_is_red" />
 <testcase classname="src.test_b42_kpp_p1h" name="test_b42_p1h_liar_h4_journal_deleted_in_the_copy_is_red" />
 <testcase classname="src.test_b42_kpp_p1h" name="test_b42_p1h_liar_h5_block_journal_rewritten_during_the_step_is_not_merged" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_i1_order_the_step_runs_inside_the_copy_hold_of_package_and_inputs" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_i1_rehash_input_swapped_before_the_hold_does_not_run" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_i1p_rehash_package_file_swapped_before_the_hold_does_not_run" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_i1_added_file_planted_in_the_copy_before_the_hold_does_not_run" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_hold_not_taken_does_not_run" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_i1_platform_swap_and_restore_during_the_step" />
+<testcase classname="src.test_b43_kpp_p1i" name="test_b43_p1i_liar_i2_platform_the_step_writing_an_input_never_ends_green_on_the_swap" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_n1_new_json_planted_during_the_step_and_read_is_red" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[nested/deep/override.json]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[override.csv]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[override.xml]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[override.md]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[override.jsonl]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[override.log]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[override.txt]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[x.flag]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[CONFIG.JSON]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[started_run_b35_20261218_120000.flag]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[PROGRESS_b35.md]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[kpp_selfrun_20261218_120000.log]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_forms_new_data_file_outside_the_tray_is_red[REQUEST_B35_RUN.json]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_case_variant_on_a_case_folding_file_system_is_red" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_liar_existing_data_file_gone_is_red" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_output_in_the_tray_stays_green_and_leaves_the_block_folder" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_clean_step_green_block_and_journal_untouched" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_default_launcher_gives_the_tray_path_in_oko_kpp_out" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_input_changed_is_the_exact_set_difference[before0-now0-bad0]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_input_changed_is_the_exact_set_difference[before1-now1-bad1]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_input_changed_is_the_exact_set_difference[before2-now2-bad2]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_input_changed_is_the_exact_set_difference[before3-now3-bad3]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_input_changed_is_the_exact_set_difference[before4-now4-bad4]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_input_changed_is_the_exact_set_difference[before5-now5-bad5]" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1k_after_step_direct_new_file_writes_nothing" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1ir_liar_n2_past_report_is_held_during_the_step" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1ir_liar_n2_past_report_swapped_after_the_card_is_refused" />
+<testcase classname="src.test_b44_kpp_p1k" name="test_b44_p1ir_liar_n2_past_report_rewritten_in_the_copy_is_red_journal_untouched" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_device_turn_every_saved_reply_is_tagged[\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438\u043b\u0438 \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c?-\u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u043d\u0430 7]" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_device_turn_every_saved_reply_is_tagged[\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438\u043b\u0438 \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c?-\u0443\u0431\u0430\u0432\u044c \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c]" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_device_turn_every_saved_reply_is_tagged[\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438\u043b\u0438 \u0433\u0440\u043e\u043c\u043a\u043e\u0441\u0442\u044c?-\u043d\u0430 \u0434\u0435\u0441\u044f\u0442\u044c]" />
@@ -446,4 +482,29 @@
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_off_device_turn_is_saved_verbatim_without_tag[\u0440\u0430\u0441\u0441\u043a\u0430\u0436\u0438 \u0438\u0441\u0442\u043e\u0440\u0438\u044e-\u041c\u0430\u043c\u0430 \u0432\u043a\u043b\u044e\u0447\u0438\u043b\u0430 \u043f\u043e\u0434\u0441\u0432\u0435\u0442\u043a\u0443 \u0438 \u0443\u0448\u043b\u0430 \u043d\u0430 \u043a\u0443\u0445\u043d\u044e.]" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_off_device_turn_is_saved_verbatim_without_tag[\u0447\u0442\u043e \u0431\u044b\u043b\u043e \u0432 1492 \u0433\u043e\u0434\u0443-\u041a\u043e\u043b\u0443\u043c\u0431 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u043b \u043a\u043e\u043d\u0442\u0430\u043a\u0442 \u0441 \u041d\u043e\u0432\u044b\u043c \u0421\u0432\u0435\u0442\u043e\u043c.]" />
 <testcase classname="src.test_b36_j2_memory" name="test_b36_j2_corpus_through_process_logic_and_memory" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[0.0-True-]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[119.0-True-]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[120.0-True-]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[121.0-False-too_old]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[21600.0-False-too_old]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[-29.0-True-]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[-30.0-True-]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_thresholds_are_the_operator_values[-31.0-False-from_future]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_no_date_is_never_fresh" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_t1_night_queue_after_start_is_dropped[message]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_t1_night_queue_after_start_is_dropped[edited_message]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_t1_night_queue_after_start_is_dropped[callback_query]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_t4_update_from_the_future_is_dropped" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_control_fresh_update_passes_and_carries_its_date" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_t2_night_pair_handled_now_sends_nothing" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_t3_yes_91s_after_question_by_dates_is_refused" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_control_fresh_pair_executes_once" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[100.0-105.0-True]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[100.0-190.0-True]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[100.0-190.5-False]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[100.0-99.0-False]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[100.0-None-False]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[None-105.0-False]" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_without_dates_keeps_the_old_monotonic_rule" />
+<testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_msg_ts_reaches_a_group0_handler_thread_through_ptb" />
 </testsuite></testsuites>
