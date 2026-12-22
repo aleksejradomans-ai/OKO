@@ -1483,6 +1483,48 @@ def _mode_note(user_id: int, talk_on: bool) -> str:
     return f"[режим {'ТОЛК' if talk_on else 'БОЕВОЙ'} · ТОЛК истёк {when}]\n"
 
 
+# B45 (Operator Q5=[1] 21.12): a reply built by tool code (the /consent card lists EVERY open line of a block) can be
+# longer than one Telegram message (4096). Before B45 it went out in one reply_text -> Telegram refused it, the card
+# with the package code never arrived and the block could not be signed. Invariant: such a reply is sent as parts of
+# at most MAX_MSG_LEN characters, split on line breaks, every part labelled; the concatenation of the bodies is the
+# whole text (nothing cut, nothing reordered).
+PART_LABEL = "(часть {i}/{n})\n"
+PART_LABEL_MAX = len(PART_LABEL.format(i=999, n=999))
+
+
+def split_reply(text: str, limit: int = MAX_MSG_LEN) -> list:
+    """-> parts, each <= limit with its label; one part (no label) when the text fits."""
+    if len(text) <= limit:
+        return [text]
+    room = limit - PART_LABEL_MAX
+    bodies, cur = [], ""
+    for line in text.split("\n"):
+        piece = line + "\n"
+        while len(piece) > room:                       # a single line longer than a part: cut it hard
+            if cur:
+                bodies.append(cur)
+                cur = ""
+            bodies.append(piece[:room])
+            piece = piece[room:]
+        if len(cur) + len(piece) > room:
+            bodies.append(cur)
+            cur = ""
+        cur += piece
+    if cur:
+        bodies.append(cur)
+    bodies[-1] = bodies[-1][:-1]                       # the last "\n" was added by the loop, not by the text
+    n = len(bodies)
+    return [PART_LABEL.format(i=i + 1, n=n) + b for i, b in enumerate(bodies)]
+
+
+async def reply_in_parts(message, text: str) -> int:
+    """Send text as split_reply parts, in order. -> number of messages sent."""
+    parts = split_reply(text)
+    for part in parts:
+        await message.reply_text(part)
+    return len(parts)
+
+
 async def _reply_with_retry(message, text: str, user_id, reply_markup=None) -> bool:
     from telegram.error import TimedOut
     for attempt in range(len(SEND_RETRY_DELAYS_S) + 1):
@@ -2207,7 +2249,7 @@ async def handle_consent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception as e:  # noqa: BLE001 -- the command never takes the bot down; nothing is sealed on an error
         logger.warning("[CONSENT] failed: %s", type(e).__name__)
         answer = "Сбой команды согласий, ничего не подписано (подробности в журнале)."
-    await update.message.reply_text(answer)
+    await reply_in_parts(update.message, answer)     # B45: the card of a big block is longer than one message
 
 
 async def handle_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3270,13 +3312,47 @@ def update_date(update) -> tuple:
     return "other", None
 
 
+# B45 TS-1b (audit 21856aa / B44b, Operator Q2=[1] 21.12): freshness is measured from the date of the update itself
+# against the wall clock NOW, not from an event of this process (start / moment of handling). After the PC sleeps
+# without a restart, the night queue is dated AFTER the start and used to pass the boot filter. Class invariant: an
+# update is handled only if 0 - FUTURE_SKEW_S <= now_utc - its date <= MAX_UPDATE_AGE_S (a press: the date of its
+# card). Sleep, a pause or a slow handler never extend the life of a command. The date of a passing update is put
+# into tv_bot_handler.MSG_TS so a confirmation ticket compares MESSAGE dates (question -> «да» <= CONFIRM_TTL_S).
+MAX_UPDATE_AGE_S = tv_bot_handler.MAX_MSG_AGE_S     # one source of the thresholds (Operator Q2=[1]: 120 s / 30 s)
+FUTURE_SKEW_S = tv_bot_handler.FUTURE_SKEW_S
+
+
+def _now_utc_ts() -> float:
+    """Wall clock (UTC epoch seconds); a module function so the liars can move the clock."""
+    return time.time()
+
+
+def update_fresh(d, now_ts=None) -> tuple:
+    """-> (fresh, why): why in ("", "no_date", "too_old", "from_future"). d = update date in UTC (datetime)."""
+    if d is None:
+        return False, "no_date"
+    now_ts = _now_utc_ts() if now_ts is None else now_ts
+    age = now_ts - d.timestamp()
+    if age > MAX_UPDATE_AGE_S:
+        return False, "too_old"
+    if age < -FUTURE_SKEW_S:
+        return False, "from_future"
+    return True, ""
+
+
 async def drop_stale_updates(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """group -3: an update dated before the start of this process, or without a date, stops here (no handler runs)."""
+    """group -3: an update dated before the start of this process, without a date, older than MAX_UPDATE_AGE_S or
+    more than FUTURE_SKEW_S in the future stops here (no handler runs)."""
     kind, d = update_date(update)
     boot = _BOOT_UTC["ts"]
     if boot is None or d is None or d < boot:
         logger.warning("[R1] stale update dropped kind=%s", kind)
         raise ApplicationHandlerStop
+    fresh, why = update_fresh(d)
+    if not fresh:
+        logger.warning("[TS-1b] stale update dropped kind=%s why=%s", kind, why)
+        raise ApplicationHandlerStop
+    tv_bot_handler.MSG_TS.set(d.timestamp())
 
 
 # --- B35-UNSUP (addendum1 sec 3; task_b35_FINAL sec 2 step 4): Telegram is NOT a media channel ---------------------

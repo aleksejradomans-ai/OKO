@@ -91,6 +91,27 @@ PREFIX_NOTE_BLIND = (
 # B34 attempt 3 (D4): the channel of the CURRENT request. Telegram is the default; the desktop window
 # (src/shell_channel.dispatch) sets "shell" for its own request (contextvar: asyncio.to_thread copies it).
 CHANNEL: contextvars.ContextVar = contextvars.ContextVar("oko_tv_channel", default="telegram")
+# B45 TS-1b: date (UTC epoch seconds) of the Telegram update being handled, set by bot.drop_stale_updates for every
+# update that passed the freshness filter. A confirmation ticket stores the date of the QUESTION; «да» is accepted only
+# if 0 <= date(«да») - date(question) <= CONFIRM_TTL_S. One side dated and the other not -> refused (fail-closed).
+# Nothing set (CLI, tests of the old API) -> the old monotonic TTL alone, as before.
+MSG_TS: contextvars.ContextVar = contextvars.ContextVar("oko_tv_msg_ts", default=None)
+MAX_MSG_AGE_S = 120.0      # B45 TS-1b (Operator Q2=[1]): an update older than this is never executed
+FUTURE_SKEW_S = 30.0       # an update dated more than this in the future is refused too (clock skew, forged date)
+
+
+def msg_fresh(msg_ts: "float | None", now_ts: "float | None" = None) -> tuple:
+    """-> (fresh, why): why in ("", "no_date", "too_old", "from_future"). Wall clock, not monotonic: after a sleep
+    the monotonic clock may not have advanced, the wall clock has."""
+    if msg_ts is None:
+        return False, "no_date"
+    now_ts = time.time() if now_ts is None else now_ts
+    age = now_ts - float(msg_ts)
+    if age > MAX_MSG_AGE_S:
+        return False, "too_old"
+    if age < -FUTURE_SKEW_S:
+        return False, "from_future"
+    return True, ""
 
 
 def command_hash(command: Command) -> str:
@@ -110,6 +131,7 @@ class _Pending:
     sender: int = 0
     cmd_hash: str = ""
     nonce: str = ""
+    msg_ts: float | None = None
 
 
 class PendingStore:
@@ -131,6 +153,7 @@ class PendingStore:
         item = _Pending(command, now + CONFIRM_TTL_S)
         item.channel, item.sender = channel or CHANNEL.get(), int(user_id)
         item.cmd_hash, item.nonce = command_hash(command), os.urandom(8).hex()
+        item.msg_ts = MSG_TS.get()
         self._items[user_id] = item
 
     def take_ticket(self, user_id: int, now: float, channel: str | None = None) -> tuple[Command | None, str | None]:
@@ -148,6 +171,12 @@ class PendingStore:
             return None, "command_changed"
         if now >= item.deadline:
             return None, "expired"
+        ans_ts = MSG_TS.get()
+        if item.msg_ts is not None or ans_ts is not None:          # B45 TS-1b: message dates decide, not handling time
+            if item.msg_ts is None or ans_ts is None:
+                return None, "stale_answer"
+            if not (0.0 <= ans_ts - item.msg_ts <= CONFIRM_TTL_S):
+                return None, "stale_answer"
         return item.command, None
 
     def take(self, user_id: int, now: float) -> tuple[Command | None, bool]:
@@ -348,6 +377,13 @@ def handle(
     """
     store = DEFAULT_PENDING if pending is None else pending
     ids = frozenset(int(x) for x in admin_ids) if admin_ids is not None else _default_admin_ids()
+    mts = MSG_TS.get()
+    if mts is not None:                                   # B45 TS-1b: second layer behind bot.drop_stale_updates
+        fresh, why = msg_fresh(mts)
+        if not fresh:
+            logger.warning("[TV_BOT] stale message refused: %s user=%s", why, user_id)
+            shadow_event("error", err="cancel")
+            return "Команда устарела и не выполнена. Отправьте её заново."
     moment = time.monotonic() if now is None else now
     sessions = DEFAULT_SIGNS if signs is None else signs   # последний параметр для «+1» / «−2»
 
@@ -368,7 +404,7 @@ def handle(
         prefix = ""
     elif store.pending_for(user_id):
         command, why = store.take_ticket(user_id, moment, chan)
-        expired = why == "expired"
+        expired = why in ("expired", "stale_answer")   # B45 TS-1b: «да» older than the question window = expired
         if why in ("other_sender", "command_changed"):
             logger.warning("[TV_BOT] confirm refused: %s user=%s", why, user_id)
             shadow_event("error", err="cancel")
