@@ -43,7 +43,10 @@ SKIP_DIRS = {".git", "__pycache__", "venv", ".venv", "node_modules"}
 SKIP_TOP = {"exchange", "_selfrun", "data", "logs", "_quarantine"}
 SYS_MODULES_OK = {("tools/calibrate_sigma.py", "<module>"): "loads the kernel file under its own module name",
                   ("tools/check_sigma_2e.py", "_load"): "loads the kernel / gate files under their own names (offline check)"}
-ENV_OK = {("tools/oko_selfcheck.py", "c_intent"): "setdefault of OLLAMA_MODEL / OKO_TV_INTENT_MODEL / OLLAMA_HOST only"}
+ENV_OK = {("tools/oko_selfcheck.py", "c_intent"): "setdefault of OLLAMA_MODEL / OKO_TV_INTENT_MODEL / OLLAMA_HOST only",
+          # B45 ISO-1/2 (Operator Q3=[1]): the pytest whitelist removes every non-whitelisted key, OKO_SIGMA_LIVE
+          # included, ONLY in the test process (called from conftest.py); it can switch the gate off, never on.
+          ("src/env_isolation.py", "scrub"): "pytest only: removes non-whitelisted keys (live flag -> shadow)"}
 
 
 # ------------------------------------------------------------------ AST guard with an import table

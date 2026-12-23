@@ -14,19 +14,16 @@ from pathlib import Path
 import pytest
 
 # --- Защита боевых данных ---
-# Тесты НИКОГДА не должны писать в рабочий BASE_DIR (и тем более удалять файлы
-# в нём). config.py вызывает load_dotenv(), который не перезаписывает уже
-# заданные переменные, а conftest загружается раньше любого тестового модуля.
-import os as _guard_os, tempfile as _guard_tempfile
-_guard_os.environ['AI_BASE_DIR'] = _guard_tempfile.mkdtemp(prefix='oko_pytest_')
-# PUBLISH_PREP: тесты не читают настоящий .env -- ни токен, ни список админов.
-# Задаём ДО первого импорта config.py; load_dotenv() заданное не перезаписывает.
-_guard_os.environ['TELEGRAM_TOKEN'] = 'test-token-not-real'
-_guard_os.environ['ADMIN_USER_IDS'] = ''
-# (15.11): теневой журнал Σ в сюите выключен -- иначе OKO_SIGMA_SHADOW=1 из .env писал бы прогоны тестов
-# в боевой logs\sigma_shadow.jsonl (данные калибровки 2c). Тесты журнала включают его сами (monkeypatch).
-_guard_os.environ['OKO_SIGMA_SHADOW'] = '0'
-_guard_os.environ.pop('OKO_SIGMA_SHADOW_PATH', None)
+# B45 ISO-1 / ISO-2 (Operator Q3=[1] 21.12): the test process inherits only a WHITELIST of the environment (OS, Python,
+# pytest, CI); every other key -- the whole live .env and the service environment -- is removed before the first
+# import of project code; dotenv reads nothing outside the temp dir; config.py skips load_dotenv() (flag
+# OKO_TEST_ISOLATION=1). Before B45 this block overrode 5 keys by hand and everything else leaked (audit B44b).
+# Test defaults (AI_BASE_DIR in a fresh temp dir, fake TELEGRAM_TOKEN, empty ADMIN_USER_IDS, OKO_SIGMA_SHADOW=0) are
+# set by env_isolation.apply(); tests that need a key set it themselves (monkeypatch).
+import sys as _iso_sys
+_iso_sys.path.insert(0, str(Path(__file__).parent))
+import env_isolation as _env_isolation  # noqa: E402
+_env_isolation.apply()
 
 
 # Добавляем src/ в sys.path чтобы тесты импортировали модули без установки пакета

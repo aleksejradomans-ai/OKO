@@ -2,11 +2,11 @@ import sys
 import os
 
 # --- Защита боевых данных ---
-# Тесты НИКОГДА не должны писать в рабочий BASE_DIR (и тем более удалять файлы
-# в нём). config.py вызывает load_dotenv(), который не перезаписывает уже
-# заданные переменные, а conftest загружается раньше любого тестового модуля.
-import os as _guard_os, tempfile as _guard_tempfile
-_guard_os.environ['AI_BASE_DIR'] = _guard_tempfile.mkdtemp(prefix='oko_pytest_')
+# B45 ISO-1 / ISO-2 (Operator Q3=[1] 21.12): the same whitelist of the environment as src/conftest.py, applied here
+# first (the root conftest loads before src/conftest.py); see src/env_isolation.py.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
+import env_isolation as _env_isolation  # noqa: E402
+_env_isolation.apply()
 
 
 # Принудительно добавляем текущую директорию (корень репозитория) в список мест, 

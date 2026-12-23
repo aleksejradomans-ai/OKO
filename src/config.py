@@ -10,7 +10,10 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# B45 ISO-1 / ISO-2 (Operator Q3=[1] 21.12): under pytest (flag set by src/env_isolation.apply() from conftest.py)
+# the live .env is never read; the service and the CLI read it as before.
+if os.environ.get("OKO_TEST_ISOLATION") != "1":
+    load_dotenv()
 
 
 def _require_env(name: str) -> str:

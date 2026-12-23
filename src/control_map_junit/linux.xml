@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51021348922 (sha 6c08297f15224e36db5d4541c9d07d0b3bce87d6) -->
-<testsuites name="pytest tests"><testsuite name="pytest" tests="506" cases_sha16="761559c5268ecc9e">
+<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51142634228 (sha f2c8d0670996d7718338527cc1ccc7887dd30cea) -->
+<testsuites name="pytest tests"><testsuite name="pytest" tests="536" cases_sha16="0a29cacd041911b9">
 <testcase classname="src.test_abstraction_layer" name="test_d1_guarded_decide_isolates_all_kernel_errors" />
 <testcase classname="src.test_abstraction_layer" name="test_M16_any_threshold_no_data_not_execute" />
 <testcase classname="src.test_abstraction_layer" name="test_contract_nan_input_never_execute" />
@@ -507,4 +507,34 @@
 <testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_compares_message_dates[None-105.0-False]" />
 <testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_ticket_without_dates_keeps_the_old_monotonic_rule" />
 <testcase classname="src.test_b45_ts1b_freshness" name="test_b45_ts1b_msg_ts_reaches_a_group0_handler_thread_through_ptb" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p1_live_press_on_an_old_card_passes_with_the_time_of_the_press[121]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p1_live_press_on_an_old_card_passes_with_the_time_of_the_press[300]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p1_live_press_on_an_old_card_passes_with_the_time_of_the_press[3000]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p1_live_press_on_an_old_card_passes_with_the_time_of_the_press[3540]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p2_press_not_proved_live_is_refused_and_answered[too_old]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p2_press_not_proved_live_is_refused_and_answered[network]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p2_press_not_proved_live_is_refused_and_answered[other]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p2_press_not_proved_live_is_refused_and_answered[false]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p2_press_not_proved_live_is_refused_and_answered[none]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p3_fresh_card_is_not_probed" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p4_foreign_press_on_an_old_card_makes_no_telegram_call[stranger]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p4_foreign_press_on_an_old_card_makes_no_telegram_call[group]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p4_foreign_press_on_an_old_card_makes_no_telegram_call[other_chat]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_p5_card_from_before_the_start_stays_dropped_without_calls" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_n1_old_message_of_the_owner_is_answered_once_a_minute" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_n2_clock_behind_telegram_names_the_clock" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_n3_foreign_message_gets_no_answer[stranger]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_n3_foreign_message_gets_no_answer[group]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_n4_failed_notice_does_not_let_the_update_through" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_x1_error_inside_the_filter_stops_the_update" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_f9_fresh_by_age_but_written_before_the_start_is_dropped" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_f12_now_moves_after_the_start" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_e1_sleep_while_parsing_sends_nothing[slept]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_e1_sleep_while_parsing_sends_nothing[control]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_e2_sleep_between_the_ticket_and_the_sending[slept]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_e2_sleep_between_the_ticket_and_the_sending[control]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_e3_sleep_while_resolving_a_sign_step[slept]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_e3_sleep_while_resolving_a_sign_step[control]" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_c1_one_transport_error_is_retried" />
+<testcase classname="src.test_b45b_fresh_will" name="test_b45b_c2_broken_delivery_says_do_not_sign" />
 </testsuite></testsuites>
