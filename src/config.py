@@ -14,6 +14,11 @@ from dotenv import load_dotenv
 # the live .env is never read; the service and the CLI read it as before.
 if os.environ.get("OKO_TEST_ISOLATION") != "1":
     load_dotenv()
+elif "pytest" not in sys.modules and "oko_pytest_" not in os.environ.get("OKO_SIGMA_STATE_PATH", ""):
+    # B45d (B45c-5): the test flag in a service or a console -> no silent start without .env (no admins, live gate off).
+    # A child process of a test inherits the whole isolation: the gate state in the temp folder oko_pytest_*.
+    sys.exit("FATAL: OKO_TEST_ISOLATION=1 — флаг только для тестов, с ним файл .env не читается. "
+             "Уберите переменную OKO_TEST_ISOLATION из окружения службы или консоли и запустите снова.")
 
 
 def _require_env(name: str) -> str:

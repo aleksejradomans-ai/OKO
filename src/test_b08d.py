@@ -199,10 +199,11 @@ def test_b08d_P1_state_restored_after_restart():
     assert g2.n == g.n and g2.metric["fail"] == 4 and g2.last_seq == g.last_seq
 
 
-def test_b08d_P1_default_state_path_next_to_live_journal():
+def test_b08d_P1_default_state_path_next_to_live_journal(tmp_path):
     assert H.SHADOW_DEFAULT_PATH.name == "sigma_shadow.jsonl"
-    g = G.get_gate(Path("C:/app/logs/sigma_shadow.jsonl"))
-    assert g.state_path == Path("C:/app/logs/sigma_state.json")
+    logs = tmp_path / "app" / "logs"             # B45d (B45c-6): was C:/app/logs, a real folder on Windows
+    g = G.get_gate(logs / "sigma_shadow.jsonl")
+    assert g.state_path == logs / "sigma_state.json"
     assert "AI" not in g.state_path.parts
 
 

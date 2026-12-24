@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51142634228 (sha f2c8d0670996d7718338527cc1ccc7887dd30cea) -->
-<testsuites name="pytest tests"><testsuite name="pytest" tests="536" cases_sha16="0a29cacd041911b9">
+<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51410132668 (sha 854e6a16557d4e70ad6fa7f3133fc3642583d1e2) -->
+<testsuites name="pytest tests"><testsuite name="pytest" tests="559" cases_sha16="4921c48dd81d4ba2">
 <testcase classname="src.test_abstraction_layer" name="test_d1_guarded_decide_isolates_all_kernel_errors" />
 <testcase classname="src.test_abstraction_layer" name="test_M16_any_threshold_no_data_not_execute" />
 <testcase classname="src.test_abstraction_layer" name="test_contract_nan_input_never_execute" />
@@ -537,4 +537,27 @@
 <testcase classname="src.test_b45b_fresh_will" name="test_b45b_e3_sleep_while_resolving_a_sign_step[control]" />
 <testcase classname="src.test_b45b_fresh_will" name="test_b45b_c1_one_transport_error_is_retried" />
 <testcase classname="src.test_b45b_fresh_will" name="test_b45b_c2_broken_delivery_says_do_not_sign" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i1_live_keys_never_reach_the_test_process" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i2_sigma_tests_same_result_with_and_without_live_flag[files0]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i3_dotenv_reads_nothing_outside_the_temp_dir" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i5_existing_live_env_file_found_by_the_search_is_not_read" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i5_existing_live_env_file_named_by_its_path_is_not_read" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i6_each_conftest_alone_removes_the_live_keys[conftest.py]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_i6_each_conftest_alone_removes_the_live_keys[src/conftest.py]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[PATH-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[SYSTEMROOT-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[PYTHONUTF8-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[PYTEST_ADDOPTS-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[GITHUB_SHA-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[LC_ALL-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[TEMP-True]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[OKO_SIGMA_LIVE-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[OKO_LAYER_EVENTS_DB-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[TELEGRAM_TOKEN-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[ADMIN_USER_IDS-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[OLLAMA_HOST-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[AI_BASE_DIR-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[SOME_SERVICE_SECRET-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[GARMIN_PASSWORD-False]" />
+<testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_scrub_removes_everything_not_whitelisted" />
 </testsuite></testsuites>

@@ -75,6 +75,8 @@ def _probe(tmp_path: Path, extra: dict) -> dict:
 # ------------------------------------------------------------------------------------------------ i1
 def test_b45_iso_i1_live_keys_never_reach_the_test_process(tmp_path):
     seen = _probe(tmp_path, LIVE_KEYS)
+    state = seen.pop("OKO_SIGMA_STATE_PATH")                          # B45d: the test's own state, never the live one
+    assert state != str(tmp_path / "LIVE_STATE") and Path(state).parent.parent.name.startswith("oko_pytest_"), state
     assert seen == {iso.FLAG: "1", "OKO_SIGMA_SHADOW": "0"}, seen
     assert not (tmp_path / "LIVE_DB").exists() and not (tmp_path / "LIVE_STATE").exists()
 
@@ -145,7 +147,7 @@ def test_b45_iso_i6_each_conftest_alone_removes_the_live_keys(tmp_path, conftest
                        env=_child_env(tmp_path, LIVE_KEYS), text=True, encoding="utf-8", errors="replace", timeout=120)
     assert r.returncode == 0, r.stderr[-2000:]
     names, base_dir = json.loads(r.stdout.strip().splitlines()[-1])
-    assert names == ["OKO_SIGMA_SHADOW", iso.FLAG]
+    assert names == ["OKO_SIGMA_SHADOW", "OKO_SIGMA_STATE_PATH", iso.FLAG]
     assert Path(base_dir).name.startswith("oko_pytest_") and Path(base_dir).is_dir()     # never the live BASE_DIR
 
 
