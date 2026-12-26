@@ -49,6 +49,7 @@ import base64
 import datetime as dt
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
@@ -63,6 +64,7 @@ from typing import Callable, Optional
 
 import consent as cs
 import receipts as rc
+from secret_names import SECRET_NAME_RE
 
 ACTIONS = ("SELFRUN", "RUN", "STAGE", "PROMOTE", "MIND_ASK")
 LAUNCH_ACTIONS = ("SELFRUN", "RUN", "STAGE", "PROMOTE")
@@ -90,10 +92,10 @@ _UAC_CALL_RE = re.compile(r"^\s*(?!function\b|#)[^#\n]*(-Verb\s+RunAs\b|\bInvoke
                           re.IGNORECASE | re.MULTILINE)
 _UAC_OUT_RE = re.compile(r"\bfail_code=uac_(cancelled|expired)\b|\bNOT_STARTED\b")
 _SIGNAL_RE = re.compile(r"^SIGNAL: ([0-9])\b", re.MULTILINE)
-_SECRET_ENV_RE = re.compile(r"TOKEN|SECRET|PASSW|KEY|CREDENTIAL|COOKIE", re.IGNORECASE)
+_SECRET_ENV_RE = SECRET_NAME_RE                         # B46: one list for the KPP, the sandbox and the tests
 SCRIPT_NAMES = {"SELFRUN": "selfrun_{b}.cmd", "RUN": "run_{b}.cmd", "STAGE": "push_{b}_stage.cmd",
                 "PROMOTE": "push_{b}_promote.cmd"}
-REQUIRES = {"RUN": "SELFRUN", "STAGE": "RUN"}     # GREEN of this action, same block and same pkg_sha16
+REQUIRES = {"RUN": "SELFRUN", "STAGE": "RUN", "PROMOTE": "STAGE"}     # GREEN of this action, same block and same pkg_sha16
 ERROR_ELEVATION_REQUIRED = 740
 
 DDL = (
@@ -108,12 +110,32 @@ DDL = (
        PRIMARY KEY (req_sha16, block, action))""",
     """CREATE TABLE IF NOT EXISTS launch (id INTEGER PRIMARY KEY AUTOINCREMENT, ref16 TEXT NOT NULL, block TEXT NOT NULL,
        action TEXT NOT NULL, pkg_sha16 TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL, result TEXT,
-       code TEXT)""",
+       code TEXT, out_sha TEXT)""",
     "CREATE TABLE IF NOT EXISTS lock (id INTEGER PRIMARY KEY CHECK (id = 1), holder TEXT NOT NULL, since REAL NOT NULL)",
     """CREATE TABLE IF NOT EXISTS word (id INTEGER PRIMARY KEY CHECK (id = 1), fails INTEGER NOT NULL,
        locked INTEGER NOT NULL, since REAL)""",
 )
-SCHEMA = "kpp-v3"                 # B39 LOW-7: nonce.data_sha16 (hash of the data files at the card)
+SCHEMA = "kpp-v4"                 # B39 LOW-7: nonce.data_sha16; B46 P-2: launch.out_sha (STAGE_SHA printed by the step)
+_STAGE_SHA_RE = re.compile(r"^STAGE_SHA ([0-9a-f]{40})\r?$", re.MULTILINE)
+
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def default_audit_dir() -> Optional[Path]:
+    """Folder of the audit files (B46): OKO_AUDIT_DIR; on Windows <system drive>\\audit_drop; else none -> no PROMOTE."""
+    v = os.environ.get("OKO_AUDIT_DIR", "").strip()
+    if v:
+        return Path(v)
+    return Path(Path.home().anchor) / "audit_drop" if os.name == "nt" else None
+
+
+def _audit_gate_tool():
+    """tools/audit_gate.py of this repository (one check for the KPP and for the promote script)."""
+    spec = importlib.util.spec_from_file_location("oko_audit_gate", REPO / "tools" / "audit_gate.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 class KppUnavailable(RuntimeError):
@@ -551,7 +573,8 @@ def _current_sid(run=subprocess.run, tool=sys_tool) -> Optional[str]:
     if not exe:
         return None
     try:
-        out = run([exe, "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=30,
+        # B46: whoami writes the account name in the console code page; the SID is ASCII -- a name never breaks the step
+        out = run([exe, "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace", timeout=30,
                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         sid = out.strip().split(",")[-1].strip().strip('"')
         return sid if sid.startswith("S-1-") else None
@@ -1019,9 +1042,12 @@ class Kpp:
                  word_file: Optional[Path] = None, launcher: Optional[Callable] = None,
                  clock: Callable[[], float] = time.time, elevated: Callable[[], bool] = is_elevated,
                  holder: Optional[Callable] = None, run_base: Optional[Path] = None,
-                 copy_holder: Optional[Callable] = None):
+                 copy_holder: Optional[Callable] = None, audit_dir: Optional[Path] = None,
+                 pub_file: Optional[Path] = None):
         self.root = Path(root or default_root())
         self.db = Path(db or default_db())
+        self.audit_dir = Path(audit_dir) if audit_dir else default_audit_dir()               # B46 P-2 / K-2
+        self.pub_file = Path(pub_file) if pub_file else REPO / ".github" / "consent_pub.txt"
         self.run_base = Path(run_base) if run_base else self.db.parent / "kpp_run"     # B38 P-1c: run copies
         self.out_pruned: Optional[dict] = None          # B40 NOTE-6: last prune_out result of a launch
         self.journal_db = Path(journal_db) if journal_db else cs.default_db()
@@ -1308,24 +1334,33 @@ class Kpp:
         if need and not con.execute("SELECT 1 FROM launch WHERE block = ? AND action = ? AND pkg_sha16 = ? AND "
                                     "result = 'GREEN'", (block, need, pkg)).fetchone():
             return "precondition"
-        if action == "PROMOTE" and not self._audit_gate_ok(block):
+        if action == "PROMOTE" and not self._audit_gate_ok(block, self._stage_sha(con, block, pkg)):
             return "precondition"
         if self.elevated() or needs_uac(sp):
             return "uac_needed"
         return ""
 
-    def _audit_gate_ok(self, block: str) -> bool:
-        """AUDIT_GATE_<T>.txt of the audit side with exactly one STAGE_SHA / VERDICT / AUDIT_SHA256 line each (the
-        promote script itself binds it to the audit file and checks CI 3/3, as today: tools/audit_gate.py)."""
-        g = block_dir(self.root, block) / f"AUDIT_GATE_{task_of(block)}.txt"
-        if not g.is_file():
+    @staticmethod
+    def _stage_sha(con, block: str, pkg: str) -> str:
+        """B46 P-2: STAGE_SHA of the LAST finished STAGE of this package, '' unless that launch was GREEN."""
+        row = con.execute("SELECT result, out_sha FROM launch WHERE block = ? AND action = 'STAGE' AND pkg_sha16 = ? AND "
+                          "result IS NOT NULL ORDER BY id DESC LIMIT 1", (block, pkg)).fetchone()
+        return str(row[1] or "") if row and row[0] == "GREEN" else ""
+
+    def _audit_gate_ok(self, block: str, stage_sha: str) -> bool:
+        """B46 P-2 / K-2: the same check as the promote script (tools/audit_gate.py): the gate, the audit file outside
+        the exchange folder, the Operator's seal -- all for the SHA this KPP saw the STAGE step print."""
+        if not stage_sha or self.audit_dir is None or self.audit_dir.resolve().is_relative_to(self.root.resolve()):
             return False
+        d, t = block_dir(self.root, block), task_of(block)
         try:
-            ls = [x.strip() for x in g.read_text(encoding="utf-8-sig").splitlines()]
-        except (OSError, UnicodeDecodeError):
+            why, _info = _audit_gate_tool().check(d / f"AUDIT_GATE_{t}.txt", self.audit_dir, stage_sha, block=t,
+                                                  seal=d / f"AUDIT_SEAL_{t}.txt", pub=self.pub_file,
+                                                  now=dt.datetime.fromtimestamp(self.clock(), dt.timezone.utc))
+        except (OSError, UnicodeDecodeError) as e:
+            _log.error("[KPP] audit gate unreadable block=%s: %s", block, type(e).__name__)
             return False
-        pats = (r"^STAGE_SHA [0-9a-f]{40}$", r"^VERDICT (PASS|PASS_WITH_GAPS)$", r"^AUDIT_SHA256 [0-9a-f]{64}$")
-        return all(sum(1 for x in ls if re.match(p, x)) == 1 for p in pats)
+        return why == ""
 
     # ---- the press (§3)
     def press(self, data: str, *, user_id, chat_id, chat_type: str, owner_id: Optional[int]) -> Decision:
@@ -1544,7 +1579,7 @@ class Kpp:
             self.release(d)
             return {"result": "REFUSED", "code": "precondition", "duration_s": 0}
         t0 = self.clock()
-        result, code = "RED", "internal"
+        result, code, out_sha = "RED", "internal", None
         con = self._con()
         try:
             cur = con.execute("INSERT INTO launch (ref16, block, action, pkg_sha16, started_at) VALUES (?, ?, ?, ?, ?)",
@@ -1629,6 +1664,8 @@ class Kpp:
                         result, code = "RED", post           # B38 P-1c: GREEN only for an unchanged perimeter
                     elif rc == 0 and sig and sig[-1] == "1":
                         result, code = "GREEN", "ok"
+                        shas = _STAGE_SHA_RE.findall(out or "") if d.action == "STAGE" else []
+                        out_sha = shas[0] if len(shas) == 1 else None      # B46 P-2: none / several -> no PROMOTE
                     elif _UAC_OUT_RE.search(out or ""):
                         code = "uac_needed"
                     else:
@@ -1640,8 +1677,8 @@ class Kpp:
                 _log.exception("[KPP] launch failed block=%s action=%s -> RED internal", d.block, d.action)
                 result, code = "RED", "internal"
             dur = int(round(self.clock() - t0))
-            con.execute("UPDATE launch SET ended_at = ?, result = ?, code = ? WHERE id = ?",
-                        (self.clock(), result, code, lid))
+            con.execute("UPDATE launch SET ended_at = ?, result = ?, code = ?, out_sha = ? WHERE id = ?",
+                        (self.clock(), result, code, out_sha, lid))
             return {"result": result, "code": code, "duration_s": max(0, dur)}
         finally:
             try:
@@ -1666,6 +1703,8 @@ def init_db(db: Path) -> None:
     try:
         for s in DDL:
             con.execute(s)
+        if "out_sha" not in [r[1] for r in con.execute("PRAGMA table_info(launch)")]:      # B46: v3 -> v4, rows kept
+            con.execute("ALTER TABLE launch ADD COLUMN out_sha TEXT")
         con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)", (SCHEMA,))
         con.commit()
     finally:

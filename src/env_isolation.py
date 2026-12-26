@@ -24,9 +24,13 @@ from __future__ import annotations
 import errno
 import os
 import re
+import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
+
+from secret_names import SECRET_NAME_RE
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -52,14 +56,14 @@ ALLOWED_PREFIXES = ("PYTHON", "PYTEST_", "PIP_", "LC_", "GITHUB_", "RUNNER_", "A
 TEST_DEFAULTS = {"TELEGRAM_TOKEN": "test-token-not-real", "ADMIN_USER_IDS": "", "OKO_SIGMA_SHADOW": "0"}
 
 
-# B45d (B45c-6): a credential is never whitelisted, even under an allowed prefix (GITHUB_TOKEN, RUNNER_TOKEN, ...).
-SECRET_WORDS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "PRIVATE_KEY")
+# B45d (B45c-6): a credential is never whitelisted, even under an allowed prefix (GITHUB_TOKEN, RUNNER_TOKEN, ...);
+# B46: the words are the common list of src/secret_names.py.
 _URL_LOGIN = re.compile(r"://[^/\s@]+@")               # a login inside an address: proxy, package index
 
 
 def allowed(name: str) -> bool:
     up = name.upper()
-    if up.endswith("_PAT") or any(w in up for w in SECRET_WORDS):
+    if SECRET_NAME_RE.search(up):
         return False
     if name in ALLOWED_EXACT or up in ALLOWED_EXACT:
         return True
@@ -84,18 +88,55 @@ def _inside_temp(path) -> bool:
     return p == t or t in p.parents
 
 
+ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})      # published, hold no values
+
+
+def env_name(name: str) -> bool:
+    """`.env`, a copy next to it (`.env.old_1`, `.env.local`) or `live.env`; not a published template."""
+    n = name.rstrip(" .").lower()
+    return n not in ENV_TEMPLATES and (n == ".env" or n.startswith(".env.") or n.endswith(".env"))
+
+
+_ENV_IDS = {"root": None, "mtime": None, "ids": frozenset()}
+
+
+def _live_ids() -> frozenset:
+    """(device, file number) of the settings files in the root now; read again when the root folder changed."""
+    try:
+        m = os.stat(ROOT).st_mtime_ns
+        if (_ENV_IDS["root"], _ENV_IDS["mtime"]) != (ROOT, m):
+            st = [os.stat(e.path) for e in os.scandir(ROOT) if env_name(e.name) and e.is_file()]
+            _ENV_IDS.update(root=ROOT, mtime=m, ids=frozenset((x.st_dev, x.st_ino) for x in st if x.st_ino))
+    except OSError:
+        return frozenset()
+    return _ENV_IDS["ids"]
+
+
+def _same_as_live(path) -> bool:
+    """B46 (ISO-2): the file itself, whatever its name: a symbolic or a hard link to a settings file of the root."""
+    ids = _live_ids()
+    if not ids:
+        return False
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return False
+    return (st.st_dev, st.st_ino) in ids
+
+
 def live_env_file(path) -> bool:
-    """Is it the settings file of a checkout: `.env` in the root of THIS checkout (wherever it lies), or, outside the
-    temp dir, `.env` next to src/config.py of another one. Files that tests write themselves are not touched."""
+    """Is it a settings file of a checkout: by the name (env_name) in the root of THIS checkout (wherever it lies), or,
+    outside the temp dir, next to src/config.py of another one; or by the file itself (a link to one of the root).
+    Files that tests write themselves are not touched."""
     try:
         p = Path(os.path.abspath(os.fsdecode(path)))
     except (TypeError, ValueError):                 # a file descriptor, a broken name
         return False
-    if p.name.lower() != ".env":
-        return False
+    if not env_name(p.name):
+        return _same_as_live(path)
     if os.path.normcase(str(p.parent)) == os.path.normcase(str(ROOT)) or p.parent.resolve() == ROOT:
         return True
-    return (p.parent / "src" / "config.py").is_file() and not _inside_temp(p)
+    return _same_as_live(path) or ((p.parent / "src" / "config.py").is_file() and not _inside_temp(p))
 
 
 _OPEN_GUARD = {"on": False}
@@ -105,7 +146,7 @@ def _on_event(event: str, args) -> None:
     if event != "open" or not args or isinstance(args[0], int):
         return
     path = args[0] if isinstance(args[0], (str, bytes)) else getattr(args[0], "__fspath__", str)()
-    if path[-4:].lower() in (".env", b".env") and live_env_file(path):
+    if live_env_file(path):
         raise FileNotFoundError(errno.ENOENT, "the live .env is closed to tests (env_isolation, B45d)", path)
 
 
@@ -134,7 +175,7 @@ def guard_dotenv() -> bool:
         # (the live .env of the bot, amb_music ENV_FILE) -> refused; other explicit files (.env.example) -> read.
         if path is None:
             return True
-        return Path(str(path)).name.lower() == ".env" and not _inside_temp(path)
+        return live_env_file(path) or (Path(str(path)).name.lower() == ".env" and not _inside_temp(path))
 
     def load_dotenv(dotenv_path=None, *a, **k):
         if refused(dotenv_path):
@@ -156,6 +197,24 @@ def guard_dotenv() -> bool:
 _APPLIED = {"pid": 0}
 
 
+STALE_S = 24 * 3600                      # no run lives that long; a parent may still read the folder of its child
+
+
+def drop_stale(temp: str, now: float) -> list:
+    """B46 (B45d-4): data folders of earlier test runs (also of killed ones) do not pile up. Only real folders named
+    oko_pytest_* directly in the temp dir and untouched for STALE_S; a link is never followed. -> removed names."""
+    gone = []
+    for e in os.scandir(temp):
+        try:
+            if e.name.startswith("oko_pytest_") and e.is_dir(follow_symlinks=False) \
+                    and now - e.stat(follow_symlinks=False).st_mtime > STALE_S:
+                shutil.rmtree(e.path, ignore_errors=True)
+                gone.append(e.name)
+        except OSError:                  # taken away by a parallel process
+            continue
+    return sorted(gone)
+
+
 def apply() -> dict:
     """Called first thing by both conftest.py files. The second call of the SAME process (src/conftest.py after the root
     one) keeps what the first one set. B45d (B45c-3, B45c-4): an inherited flag proves nothing -- a process started with
@@ -165,6 +224,7 @@ def apply() -> dict:
         return {"removed": [], "dotenv_guard": guard_dotenv(), "again": True}
     removed = scrub()
     base = tempfile.mkdtemp(prefix="oko_pytest_")
+    drop_stale(os.path.dirname(base), time.time())
     os.environ["OKO_TEST_ISOLATION"] = "1"   # = FLAG (literal: the TV-lock guard reads env writes by name)
     os.environ["AI_BASE_DIR"] = base
     os.environ["TELEGRAM_TOKEN"] = TEST_DEFAULTS["TELEGRAM_TOKEN"]

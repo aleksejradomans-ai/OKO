@@ -154,6 +154,23 @@ def green(env, block, action):
     assert env.k.launch(d)["result"] == "GREEN"
 
 
+STAGE_SHA = "a" * 40
+
+
+def promote_open(env, block="b35") -> Path:
+    """B46 P-2 / K-2: what a PROMOTE card needs since B46 -- GREEN SELFRUN, RUN and STAGE of this package through the KPP
+    and a real audit file of the staged SHA with the Operator's seal. -> the gate file; the launcher is clean again."""
+    import test_b46_audit_seal as seal46
+    seal46.wire(env)
+    out = env.launcher.out
+    for action in ("SELFRUN", "RUN", "STAGE"):
+        env.launcher.out = (f"STAGE_SHA {STAGE_SHA}\n" if action == "STAGE" else "") + out
+        green(env, block, action)
+    env.launcher.out = out
+    env.launcher.calls.clear()
+    return seal46.open_gate(env.root / block, env.audits, kpp.task_of(block), STAGE_SHA, seal46.NOW)
+
+
 # ============================================================================================ Telegram fakes
 class FakeBot:
     def __init__(self):
@@ -288,8 +305,7 @@ def test_b35_control_journal_rows_carry_both_times(env):
 
 
 def test_b35_control_promote_with_word_launches_once(env):
-    (env.root / "b35" / "AUDIT_GATE_B35.txt").write_text(
-        f"STAGE_SHA {'a' * 40}\nVERDICT PASS\nAUDIT_SHA256 {'b' * 64}\n", encoding="ascii")
+    promote_open(env)
     c = card(env, "b35", "PROMOTE")
     context = ctx(env)
     bot_press(env, c, context)
@@ -564,10 +580,12 @@ def test_b35_a10_control_receipt_whitelist_builds():
 
 
 def test_b35_a11_promote_without_audit_gate(env):
+    g = promote_open(env)
+    good = g.read_bytes()
+    g.unlink()                                             # everything but the gate is in place
     write_request(env.root, "b35", "PROMOTE")
     assert [i for i in env.k.scan(OWNER) if isinstance(i, kpp.Card)] == []          # no card at all
-    g = env.root / "b35" / "AUDIT_GATE_B35.txt"
-    g.write_text(f"STAGE_SHA {'a' * 40}\nVERDICT PASS\nAUDIT_SHA256 {'b' * 64}\n", encoding="ascii")
+    g.write_bytes(good)
     write_request(env.root, "b35", "PROMOTE", {"block": "b35", "action": "PROMOTE", "seq": 2})
     c = [i for i in env.k.scan(OWNER) if isinstance(i, kpp.Card)][0]
     g.unlink()                                             # gate removed between card and press
@@ -578,7 +596,7 @@ def test_b35_a11_promote_without_audit_gate(env):
 @pytest.mark.parametrize("gate", ["VERDICT PASS\n", f"STAGE_SHA {'a' * 40}\nVERDICT FAIL\nAUDIT_SHA256 {'b' * 64}\n",
                                   f"STAGE_SHA {'a' * 40}\nVERDICT PASS\nVERDICT PASS\nAUDIT_SHA256 {'b' * 64}\n"])
 def test_b35_a11_promote_with_malformed_audit_gate(env, gate):
-    (env.root / "b35" / "AUDIT_GATE_B35.txt").write_text(gate, encoding="ascii")
+    promote_open(env).write_text(gate, encoding="ascii")
     write_request(env.root, "b35", "PROMOTE")
     assert [i for i in env.k.scan(OWNER) if isinstance(i, kpp.Card)] == []
 
@@ -650,8 +668,7 @@ def test_b35_a14_bot_without_kpp_db_is_closed_not_open(env, tmp_path):
 
 # ============================================================================================ §8 tail (Q1, Q2, Q3)
 def _promote_ready(env):
-    (env.root / "b35" / "AUDIT_GATE_B35.txt").write_text(
-        f"STAGE_SHA {'a' * 40}\nVERDICT PASS\nAUDIT_SHA256 {'b' * 64}\n", encoding="ascii")
+    promote_open(env)
     return card(env, "b35", "PROMOTE")
 
 
@@ -839,8 +856,7 @@ def test_b35_layer_receipt_code_outside_closed_list_without_forbidden_chars():
 
 def test_b35_layer_word_lock_holds_with_two_promote_cards_waiting(env):
     for b in ("b35", "b36"):
-        (env.root / b / f"AUDIT_GATE_{kpp.task_of(b)}.txt").write_text(
-            f"STAGE_SHA {'a' * 40}\nVERDICT PASS\nAUDIT_SHA256 {'b' * 64}\n", encoding="ascii")
+        promote_open(env, b)
     ca, cb = card(env, "b35", "PROMOTE"), card(env, "b36", "PROMOTE")
     context = ctx(env)
     bot_press(env, ca, context)
@@ -984,8 +1000,7 @@ def test_b35_p5_console_conditions_hold_like_request_cards(env):
 
 
 def test_b35_p5_console_promote_needs_the_word(env):
-    (env.root / "b35" / "AUDIT_GATE_B35.txt").write_text(
-        f"STAGE_SHA {'a' * 40}\nVERDICT PASS\nAUDIT_SHA256 {'b' * 64}\n", encoding="ascii")
+    promote_open(env)
     context, m, stopped = console(env, "/kpp promote b35")
     data = [kw for _c, _t, kw in context.bot.sent if "reply_markup" in kw][0]["reply_markup"].inline_keyboard[0][0].callback_data
     bot_press(env, data, context)

@@ -98,13 +98,13 @@ def test_b34b_crlf_audit_file_with_crlf_hash_is_go(tmp_path):
         g = tmp_path / "AUDIT_GATE_B34.txt"
         g.write_bytes(gate_text.encode("utf-8"))
         r = lv._run([sys.executable, "-I", str(lv.GATE_TOOL), "--gate", str(g), "--audit-dir", str(drop),
-                     "--stage-sha", lv.STAGE])
+                     "--stage-sha", lv.STAGE, *lv.seal_args(tmp_path, h)])
         out = r.stdout.decode("ascii")
         assert r.returncode == 0 and "decision=GO" in out, (gate_text.encode("utf-8")[-4:], out)
     lines[2] = "AUDIT_SHA256 " + hashlib.sha256(lv.AUDIT.encode("utf-8")).hexdigest()
     g.write_bytes("".join(x + "\n" for x in lines).encode("utf-8"))
     r = lv._run([sys.executable, "-I", str(lv.GATE_TOOL), "--gate", str(g), "--audit-dir", str(drop),
-                 "--stage-sha", lv.STAGE])
+                 "--stage-sha", lv.STAGE, *lv.seal_args(tmp_path, h)])
     assert r.returncode == 3 and b"reason=audit_file_not_found" in r.stdout
 
 

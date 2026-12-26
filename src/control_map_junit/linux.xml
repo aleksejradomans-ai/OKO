@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51410132668 (sha 854e6a16557d4e70ad6fa7f3133fc3642583d1e2) -->
-<testsuites name="pytest tests"><testsuite name="pytest" tests="559" cases_sha16="4921c48dd81d4ba2">
+<!-- control map fixture, linux: testcases of docs/control_map.csv extracted by tools/extract_map_junit.py from the JUnit report pytest-reports-linux of CI run 51586940653 (sha 85e2372643fc1ce120943b27d0b607bf5257ae66) -->
+<testsuites name="pytest tests"><testsuite name="pytest" tests="591" cases_sha16="94c94ab96fbcbb32">
 <testcase classname="src.test_abstraction_layer" name="test_d1_guarded_decide_isolates_all_kernel_errors" />
 <testcase classname="src.test_abstraction_layer" name="test_M16_any_threshold_no_data_not_execute" />
 <testcase classname="src.test_abstraction_layer" name="test_contract_nan_input_never_execute" />
@@ -560,4 +560,36 @@
 <testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[SOME_SERVICE_SECRET-False]" />
 <testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_whitelist_decides[GARMIN_PASSWORD-False]" />
 <testcase classname="src.test_b45_iso_env_whitelist" name="test_b45_iso_scrub_removes_everything_not_whitelisted" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r1_live_env_file_in_the_root_does_not_change_the_sigma_tests" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[Path.read_bytes]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[camera_watcher._env]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[hud_state.read_env_file]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[open]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[open bytes]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[os.open]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[shell_client.read_env]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[sigma_live.file_flag]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[tools/cam_probe.env]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[tools/notify.read_env]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r2_no_reader_opens_the_live_env[tools/oko_shell_cli.env]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r4_what_counts_as_the_live_env" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r5_gate_state_of_the_suite_never_lands_in_the_repository" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r5_default_state_path_is_in_the_data_folder_of_this_run" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r6_inherited_flag_does_not_switch_the_cleaning_off" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r6_every_worker_gets_its_own_data_folder" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r7_flag_without_pytest_is_refused_by_name" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[GITHUB_TOKEN]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[GITHUB_PAT]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[ACTIONS_RUNTIME_TOKEN]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[ACTIONS_ID_TOKEN_REQUEST_TOKEN]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[RUNNER_TOKEN]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[CONDA_TOKEN]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[PIP_PASSWORD]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[PYTEST_SECRET]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_credentials_are_never_whitelisted[github_token]" />
+<testcase classname="src.test_b45d_iso_remainder" name="test_b45d_r8_login_inside_an_address_is_removed" />
+<testcase classname="src.test_path_guard" name="test_path_within_allowed_root_passes" />
+<testcase classname="src.test_path_guard" name="test_path_outside_allowed_root_rejected" />
+<testcase classname="src.test_path_guard" name="test_relative_traversal_does_not_escape_check" />
+<testcase classname="src.test_path_guard" name="test_similar_directory_name_does_not_false_positive" />
 </testsuite></testsuites>

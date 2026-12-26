@@ -905,13 +905,22 @@ GATE_TOOL = ROOT / "tools" / "audit_gate.py"
 STAGE = "ed10936b86e89930e76ca4c271fb96a9bbe39689"
 
 
+def seal_args(tmp_path, audit_sha256) -> list:
+    """B46 K-2: the gate also needs the Operator's seal of this audit file (src/test_b46_audit_seal.py)."""
+    import test_b46_audit_seal as s46
+    p = tmp_path / "AUDIT_SEAL_B34.txt"
+    p.write_text(s46.live_seal(tmp_path, STAGE, audit_sha256, "PASS_WITH_GAPS", "B34"), encoding="ascii", newline="")
+    return ["--block", "B34", "--seal", str(p), "--pub", str(s46.write_pub(tmp_path / "pub.txt"))]
+
+
 def _gate(tmp_path, audit_text, gate_lines):
     drop = tmp_path / "audits"
     drop.mkdir(exist_ok=True)
     (drop / "B34_audit.md").write_text(audit_text, encoding="utf-8", newline="")
     g = tmp_path / "AUDIT_GATE_B34.txt"
     g.write_text("".join(x + "\n" for x in gate_lines), encoding="utf-8", newline="")
-    r = _run([sys.executable, "-I", str(GATE_TOOL), "--gate", str(g), "--audit-dir", str(drop), "--stage-sha", STAGE])
+    r = _run([sys.executable, "-I", str(GATE_TOOL), "--gate", str(g), "--audit-dir", str(drop), "--stage-sha", STAGE,
+              *seal_args(tmp_path, hashlib.sha256(audit_text.encode("utf-8")).hexdigest())])
     return r.returncode, r.stdout.decode("ascii")
 
 

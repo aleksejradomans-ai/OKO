@@ -245,7 +245,7 @@ def test_b45d_r7_flag_without_pytest_is_refused_by_name(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [{}, {"OKO_TEST_ISOLATION": "0"},
-                                   {"OKO_TEST_ISOLATION": "1", "OKO_SIGMA_STATE_PATH": "/t/oko_pytest_x/sigma/s.json"}])
+                                   {"OKO_TEST_ISOLATION": "1", "OKO_SIGMA_STATE_PATH": os.environ["OKO_SIGMA_STATE_PATH"]}])
 def test_b45d_r7_service_without_the_flag_and_child_of_a_test_start(tmp_path, extra):
     r = _import_config(tmp_path, **extra)
     assert r.returncode == 0 and "started" in r.stdout, r.stderr[-1000:]

@@ -6,6 +6,7 @@ as the heartbeat alert. Liars o1..o10 below each break exactly one rule and must
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,7 +46,7 @@ def test_valid_request_is_sent_once_and_moved_to_sent(tmp_path):
     log = []
     res = nb.process(box, sender(log), nb.RateLimit(clock=Clock()))
     assert res == [("a1.json", "sent")]
-    assert log == [("ASK", GOOD["text"])]
+    assert log == [("ASK", nb.LABEL + GOOD["text"])]
     assert (box / "sent" / "a1.json").is_file() and not (box / "a1.json").exists()
     assert nb.process(box, sender(log), nb.RateLimit(clock=Clock())) == [] and len(log) == 1   # never sent twice
 
@@ -124,9 +125,10 @@ def test_liar_rate_limit_rejects_the_eleventh_in_an_hour_and_recovers(tmp_path):
 
 
 def test_per_tick_limit_oldest_name_first(tmp_path):
+    """B46 (OB-2): the file time decides first; with equal times -- the name, as before."""
     box = tmp_path / nb.DIR_NAME
     for n in ("c.json", "a.json", "b.json", "d.json"):
-        put(box, n, GOOD)
+        os.utime(put(box, n, GOOD), (1_800_000_000, 1_800_000_000))
     res = nb.process(box, sender([]), nb.RateLimit(clock=Clock()))
     assert [n for n, _r in res] == ["a.json", "b.json", "c.json"]
 
@@ -209,7 +211,7 @@ def test_okowatcher_main_loop_sends_an_outbox_request(monkeypatch, tmp_path):
             raise KeyboardInterrupt
     monkeypatch.setattr(run_system.time, "sleep", sleep)
     run_system.main()
-    assert ("ASK", GOOD["text"]) in sent
+    assert ("ASK", nb.LABEL + GOOD["text"]) in sent
     assert (tmp_path / nb.DIR_NAME / "sent" / "w1.json").is_file()
 
 

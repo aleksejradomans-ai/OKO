@@ -36,6 +36,8 @@ import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NamedTuple, Optional
 
+from secret_names import SECRET_NAME_RE
+
 logger = oko_logger.get_logger("kernel.sandbox")
 
 # Директории/паттерны, не копируемые в sandbox. SNAPSHOT_DIR/STAGING_DIR
@@ -76,7 +78,7 @@ def _NESTED_IGNORE(directory, names):
 
 # Секреты (15.11): имена переменных окружения, которые не уходят в дочерний процесс.
 # GIT_CONFIG_* не трогаются: без GIT_CONFIG_KEY_n при заданном GIT_CONFIG_COUNT git падает (RULES_ps_blocks п.14).
-SECRET_ENV_RE = re.compile(r"KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL", re.IGNORECASE)
+SECRET_ENV_RE = SECRET_NAME_RE      # B46: один список на песочницу, КПП и тесты (src/secret_names.py)
 
 
 def safe_subprocess_env(base: Optional[dict] = None) -> dict:
@@ -215,6 +217,7 @@ class SandboxEnvironment:
                 env=env,
                 capture_output=True,
                 text=True,
+                errors="replace",      # B46: байт не в кодировке консоли не должен терять весь вывод тестов
                 timeout=timeout,
             )
             success = result.returncode == 0

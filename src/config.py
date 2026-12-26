@@ -6,15 +6,25 @@ config.py — единый валидатор конфигурации и пер
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+
+def _child_of_a_test(state_path: str) -> bool:
+    """B46 (B45d-2): the word oko_pytest_ in a path proves nothing. The gate state must lie in an EXISTING folder
+    <system temp>/oko_pytest_*: env_isolation.apply() of a running test makes it."""
+    base = Path(state_path).parent.parent
+    return base.name.startswith("oko_pytest_") and base.is_dir() and (
+        base.resolve().parent == Path(tempfile.gettempdir()).resolve())
+
 
 # B45 ISO-1 / ISO-2 (Operator Q3=[1] 21.12): under pytest (flag set by src/env_isolation.apply() from conftest.py)
 # the live .env is never read; the service and the CLI read it as before.
 if os.environ.get("OKO_TEST_ISOLATION") != "1":
     load_dotenv()
-elif "pytest" not in sys.modules and "oko_pytest_" not in os.environ.get("OKO_SIGMA_STATE_PATH", ""):
+elif "pytest" not in sys.modules and not _child_of_a_test(os.environ.get("OKO_SIGMA_STATE_PATH", "")):
     # B45d (B45c-5): the test flag in a service or a console -> no silent start without .env (no admins, live gate off).
     # A child process of a test inherits the whole isolation: the gate state in the temp folder oko_pytest_*.
     sys.exit("FATAL: OKO_TEST_ISOLATION=1 — флаг только для тестов, с ним файл .env не читается. "

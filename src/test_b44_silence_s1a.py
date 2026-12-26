@@ -63,9 +63,22 @@ class _Names:
                     if self.is_broad(x.value) and not names <= self.broad:
                         self.broad |= names
                         changed = True
+                    if self.is_mod(x.value) and not names <= self.mod:            # c = __import__('contextlib')
+                        self.mod |= names
+                        changed = True
                     if self.is_suppress(x.value) and not names <= self.supp:
                         self.supp |= names
                         changed = True
+
+    def is_mod(self, m) -> bool:
+        """The contextlib module by a name, or loaded in place: __import__('contextlib'), import_module('contextlib')
+        (B46, B44b-2). A module name computed at run time stays unseen."""
+        if isinstance(m, ast.Name):
+            return m.id in self.mod
+        if not (isinstance(m, ast.Call) and m.args and isinstance(m.args[0], ast.Constant) and m.args[0].value == "contextlib"):
+            return False
+        name = m.func.id if isinstance(m.func, ast.Name) else getattr(m.func, "attr", "")
+        return name in ("__import__", "import_module")
 
     def is_broad(self, t) -> bool:
         if t is None:
@@ -81,8 +94,7 @@ class _Names:
     def is_suppress(self, f) -> bool:
         if isinstance(f, ast.Name):
             return f.id in self.supp
-        return (isinstance(f, ast.Attribute) and f.attr == "suppress" and isinstance(f.value, ast.Name)
-                and f.value.id in self.mod)
+        return isinstance(f, ast.Attribute) and f.attr == "suppress" and self.is_mod(f.value)
 
 
 def _outcome(s, exc: str | None) -> bool:

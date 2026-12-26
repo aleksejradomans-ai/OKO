@@ -8,7 +8,7 @@
    port / version taken from tv_control constants, urllib.request, http.client, httpx).
    Invariant: a module that names the TV API -- a "/6/" or 1926 literal, OR any import of tv_control / its
    DEFAULT_PORT / API_VERSION -- may not CALL any HTTP client, whatever name it is bound to: requests (module, alias,
-   submodule, from-import), urllib.request, http.client, httpx, urllib3. Resolution is by imports, not by spelling.
+   submodule, from-import), urllib.request, http.client, httpx, urllib3, aiohttp, a raw socket (B46). Resolution is by imports, not by spelling.
 Honest limit: still an AST tripwire (signalling); getattr / importlib by a string are not resolved. The lock is the
 separate Sigma process (K-3b, its own block).
 """
@@ -32,7 +32,14 @@ HTTP = {"requests": _VERBS | {"Session", "session"},
         "urllib3": {"request", "PoolManager", "ProxyManager", "HTTPConnectionPool", "HTTPSConnectionPool",
                     "connection_from_url"},
         "http.client": {"HTTPConnection", "HTTPSConnection"},
+        "aiohttp": _VERBS | {"ClientSession", "TCPConnector"},                   # B46 (B44b-2)
+        "socket": {"socket", "create_connection"},
         "urllib.request": {"urlopen", "Request", "build_opener", "OpenerDirector", "urlretrieve"}}
+# B46: raw sockets of modules that name the TV API, read one by one (a socket only; an HTTP client in the same function is
+# still a finding): the shell channel has its own DEFAULT_PORT and talks to the bot; the wake probe asks sigma_live first
+# (send), picks an interface without a packet (local_base), opens and closes the port without a byte (port_open).
+SOCKET_OK = {("src/shell_client.py", "ask"), ("tools/tv_wol_probe.py", "send"), ("tools/tv_wol_probe.py", "local_base"),
+             ("tools/tv_wol_probe.py", "port_open")}
 TV_MODULES = ("tv_control",)
 TV_NAMES = {"DEFAULT_PORT", "API_VERSION"}
 
@@ -101,7 +108,8 @@ def names_tv_api(tree, bnd: _Bindings) -> bool:
     return False
 
 
-def tv_http_calls(tree) -> list:
+def tv_http_calls(tree, only=None) -> list:
+    """[(function, line)] of the sending calls; only: a set of client modules (default: all)."""
     bnd = _Bindings(tree)
     if not names_tv_api(tree, bnd):
         return []
@@ -113,7 +121,8 @@ def tv_http_calls(tree) -> list:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 return n.name
         return None
-    return [(fn(n), n.lineno) for n in ast.walk(tree) if isinstance(n, ast.Call) and bnd.sends(n)]
+    return [(fn(n), n.lineno) for n in ast.walk(tree) if isinstance(n, ast.Call) and bnd.sends(n)
+            and (only is None or _http_root(bnd.dotted(n.func)) in only)]
 
 
 def side_senders(root: Path) -> list:
@@ -123,7 +132,11 @@ def side_senders(root: Path) -> list:
             if p.name.startswith("test_") or p.name == "conftest.py":
                 continue
             rel = p.relative_to(root).as_posix()
-            for f, line in tv_http_calls(ast.parse(p.read_text(encoding="utf-8-sig"))):
+            tree = ast.parse(p.read_text(encoding="utf-8-sig"))
+            raw = set(tv_http_calls(tree, {"socket"})) if any(r == rel for r, _f in SOCKET_OK) else set()
+            for f, line in tv_http_calls(tree):
+                if (f, line) in raw and (rel, f) in SOCKET_OK:
+                    continue
                 if (rel, None) not in ALLOWED and (rel, f) not in ALLOWED:
                     bad.append((rel, f, line))
     return bad
@@ -133,6 +146,22 @@ def side_senders(root: Path) -> list:
 def test_b44_s71_no_http_client_call_in_a_module_that_names_the_tv_api():
     bad = side_senders(ROOT)
     assert bad == [], "\n".join(map(str, bad))
+
+
+def test_b46_the_socket_exceptions_are_exact():
+    """Every exception is in use; an HTTP client in an excepted function stays a finding."""
+    seen = {(rel, f) for rel in {r for r, _f in SOCKET_OK}
+            for f, _l in tv_http_calls(ast.parse((ROOT / rel).read_text(encoding="utf-8-sig")), {"socket"})}
+    assert seen == SOCKET_OK
+    t = ast.parse("import requests, socket\nP = 1926\ndef send():\n    socket.socket()\n    requests.post('x')\n")
+    assert len(tv_http_calls(t)) == 2 and tv_http_calls(t, {"socket"}) == [("send", 4)]
+
+
+def test_b46_side_senders_an_http_client_in_an_excepted_function_is_found(tmp_path):
+    p = tmp_path / "tools" / "tv_wol_probe.py"
+    p.parent.mkdir()
+    p.write_text("import requests, socket\nP = 1926\ndef send():\n    socket.socket()\n    requests.post('x')\n", encoding="utf-8")
+    assert side_senders(tmp_path) == [("tools/tv_wol_probe.py", "send", 5)]
 
 
 # ------------------------------------------------------------------ the seven senders of the audit + forms

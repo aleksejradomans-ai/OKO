@@ -113,7 +113,7 @@ def test_b39_low7_liar_input_data_changed_after_the_card_is_refused(env):
 
 def test_b39_low7_schema_carries_the_data_hash(env):
     import sqlite3
-    assert kpp.SCHEMA == "kpp-v3"
+    assert kpp.SCHEMA == "kpp-v4"          # B46 P-2: launch.out_sha
     cols = [r[1] for r in sqlite3.connect(str(env.db)).execute("PRAGMA table_info(nonce)")]
     assert "data_sha16" in cols
 
